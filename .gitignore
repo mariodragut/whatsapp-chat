@@ -1,0 +1,10 @@
+.env
+users.yaml
+stock.yaml
+data/
+*.exe
+*.test
+/bin/
+/whatsapp-chat
+.superpowers/
+.claude/worktrees/

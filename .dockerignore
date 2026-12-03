@@ -1,0 +1,9 @@
+.git
+.claude
+.superpowers
+data
+.env
+users.yaml
+stock.yaml
+*.db
+docs

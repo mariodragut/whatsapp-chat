@@ -1,0 +1,18 @@
+# Host setup before first run (the container runs as uid 65532, not root, and
+# Docker creates a directory if a bind-mount source file is missing):
+#   mkdir -p data && chown 65532:65532 data && cp stock.example.yaml stock.yaml && cp users.example.yaml users.yaml && chmod 644 users.yaml stock.yaml && cp .env.example .env && chmod 600 .env
+# Then edit .env and users.yaml. See README "Deploy to the VPS".
+services:
+  whatsapp-demo:
+    build: .
+    image: whatsapp-demo
+    container_name: whatsapp-demo
+    user: "65532:65532"
+    ports:
+      - "127.0.0.1:3014:8080"
+    env_file: .env
+    volumes:
+      - ./data:/app/data
+      - ./users.yaml:/app/users.yaml:ro
+      - ./stock.yaml:/app/stock.yaml:ro
+    restart: unless-stopped

@@ -1,0 +1,20 @@
+# Users directory. Copy to users.yaml (gitignored) and edit.
+# Fields:
+#   phone   - international number, any format (spaces, '+', leading 00 are ignored)
+#   name    - display name
+#   role    - site_manager | accountant
+#   site    - construction site name (required for site_manager)
+#   channel - whatsapp | sim (optional; defaults to the transport of the running mode)
+users:
+  - phone: "+40700000001"
+    name: "Ion Popescu"
+    role: site_manager
+    site: "Pipera"
+    channel: sim
+  - phone: "+40700000002"
+    name: "Maria Ionescu"
+    role: site_manager
+    site: "Militari"
+  - phone: "+40700000003"
+    name: "Ana Georgescu"
+    role: accountant

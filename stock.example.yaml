@@ -1,0 +1,8 @@
+# Initial stock levels for the dummy stock service (item: quantity).
+# Copy to stock.yaml to customise; a missing file falls back to these defaults.
+casti: 15
+manusi: 100
+veste: 8
+ciment: 0
+bocanci: 12
+ochelari: 40
