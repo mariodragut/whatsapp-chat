@@ -176,7 +176,7 @@ func (r *Rules) findQty(toks []token, skip map[int]bool) int {
 			continue
 		}
 		if n, err := strconv.Atoi(t.text); err == nil && n > 0 {
-			if i > 0 && toks[i-1].text == "pentru" {
+			if i > 0 && toks[i-1].text == "pentru" && !r.beforeItem(toks, i) {
 				continue
 			}
 			return n
@@ -189,6 +189,24 @@ func (r *Rules) findQty(toks []token, skip map[int]bool) int {
 		}
 	}
 	return 0
+}
+
+var nonSiteWords = map[string]bool{
+	"salut": true, "buna": true, "da": true, "nu": true, "ok": true, "multumesc": true,
+	"mersi": true, "ce": true, "cum": true, "ajutor": true, "status": true, "anulez": true,
+}
+
+// looksLikeSite decides whether a bare message can be a site name.
+func looksLikeSite(ftext string, toks []token) bool {
+	if len(toks) == 0 || len(toks) > 5 || strings.Contains(ftext, "?") {
+		return false
+	}
+	for _, t := range toks {
+		if !nonSiteWords[t.text] {
+			return true
+		}
+	}
+	return false
 }
 
 func hasWord(toks []token, words ...string) bool {
@@ -232,7 +250,8 @@ func (r *Rules) Handle(_ context.Context, t Turn) (Result, error) {
 	site, used := extractSite(orig, toks)
 	item := r.findItem(toks, used)
 	qty := r.findQty(toks, used)
-	if site == "" && item == "" && qty == 0 && st.Item != "" && st.Qty > 0 && st.Site == "" {
+	if site == "" && item == "" && qty == 0 && st.Item != "" && st.Qty > 0 && st.Site == "" &&
+		looksLikeSite(ftext, toks) {
 		// Bare answer to "which site?".
 		site, _ = siteFrom(orig, toks, 0)
 	}
@@ -269,7 +288,7 @@ func (r *Rules) Handle(_ context.Context, t Turn) (Result, error) {
 		return Result{Kind: KindReply, State: st,
 			Reply: "Ce material aveți nevoie? Avem:\n" + r.catalogList()}, nil
 	default:
-		return Result{Kind: KindReply, State: st, Reply: "Pentru ce șantier este cererea?"}, nil
+		return Result{Kind: KindReply, State: st, Reply: "Pentru ce șantier?"}, nil
 	}
 }
 

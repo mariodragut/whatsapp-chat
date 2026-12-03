@@ -58,6 +58,7 @@ func TestHandle(t *testing.T) {
 		{"pentru o echipa", "casti pentru o echipa", State{}, KindReply, "", 0, "", "câte", State{Item: "casti"}},
 		{"pentru 10 oameni", "casti, pentru 10 oameni", State{}, KindReply, "", 0, "", "câte", State{Item: "casti"}},
 		{"status keeps state", "status", State{Item: "casti", Qty: 5}, KindStatus, "", 0, "", "", State{}},
+		{"pentru 30 casti", "pentru 30 casti la santierul Pipera", State{}, KindRequest, "casti", 30, "Pipera", "", State{}},
 		{"greeting", "Salut", State{}, KindReply, "", 0, "", "bocanci", State{}},
 	}
 	for _, c := range cases {
@@ -85,6 +86,17 @@ func TestStatusKeepsState(t *testing.T) {
 	res, _ := r.Handle(context.Background(), Turn{Text: "status", State: in})
 	if res.Kind != KindStatus || res.State != in {
 		t.Fatalf("got %+v", res)
+	}
+}
+
+func TestNotASiteWhileAwaitingSite(t *testing.T) {
+	r := NewRules(DefaultCatalog())
+	in := State{Item: "casti", Qty: 5}
+	for _, txt := range []string{"salut", "Mulțumesc", "unde este?", "una doua trei patru cinci sase sapte"} {
+		res, _ := r.Handle(context.Background(), Turn{Text: txt, State: in})
+		if res.Kind != KindReply || res.State != in || !strings.Contains(res.Reply, "Pentru ce șantier?") {
+			t.Fatalf("%q: got %+v", txt, res)
+		}
 	}
 }
 
