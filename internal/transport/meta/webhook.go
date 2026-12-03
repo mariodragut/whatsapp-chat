@@ -47,6 +47,9 @@ func NewWebhook(appSecret, verifyToken string, h transport.InboundHandler, logf 
 }
 
 func newWebhook(appSecret, verifyToken string, h transport.InboundHandler, logf func(string, ...any)) *webhook {
+	if h == nil {
+		panic("meta: NewWebhook requires a non-nil handler")
+	}
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
@@ -57,7 +60,7 @@ func (w *webhook) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		q := r.URL.Query()
-		if w.verifyToken != "" && q.Get("hub.verify_token") == w.verifyToken {
+		if w.verifyToken != "" && q.Get("hub.mode") == "subscribe" && q.Get("hub.verify_token") == w.verifyToken {
 			rw.Header().Set("Content-Type", "text/plain")
 			io.WriteString(rw, q.Get("hub.challenge"))
 			return
@@ -88,6 +91,11 @@ func (w *webhook) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		w.wg.Add(1)
 		go func() {
 			defer w.wg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					w.logf("webhook: handler panic: %v", r)
+				}
+			}()
 			for _, in := range msgs {
 				w.h(context.Background(), in)
 			}
@@ -105,6 +113,10 @@ type payload struct {
 				Statuses []struct {
 					ID     string `json:"id"`
 					Status string `json:"status"`
+					Errors []struct {
+						Code  int    `json:"code"`
+						Title string `json:"title"`
+					} `json:"errors"`
 				} `json:"statuses"`
 			} `json:"value"`
 		} `json:"changes"`
@@ -135,7 +147,11 @@ func (w *webhook) extract(p payload) []domain.Inbound {
 	for _, e := range p.Entry {
 		for _, c := range e.Changes {
 			for _, s := range c.Value.Statuses {
-				w.logf("webhook: status %s %s", s.ID, s.Status)
+				var errs []string
+				for _, e := range s.Errors {
+					errs = append(errs, strconv.Itoa(e.Code)+" "+e.Title)
+				}
+				w.logf("webhook: status %s %s errors=[%s]", s.ID, s.Status, strings.Join(errs, "; "))
 			}
 			for _, m := range c.Value.Messages {
 				in := domain.Inbound{ID: m.ID, From: m.From, Channel: domain.ChannelWhatsApp, At: time.Now()}

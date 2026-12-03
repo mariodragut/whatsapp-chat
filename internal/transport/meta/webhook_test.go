@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -103,17 +104,69 @@ func TestWebhookParses(t *testing.T) {
 }
 
 func TestWebhookVerifyGET(t *testing.T) {
-	w := NewWebhook("sec", "tok", nil, t.Logf)
+	w := NewWebhook("sec", "tok", func(context.Context, domain.Inbound) {}, t.Logf)
 	req := httptest.NewRequest(http.MethodGet, "/webhook?hub.mode=subscribe&hub.verify_token=tok&hub.challenge=12345", nil)
 	rec := httptest.NewRecorder()
 	w.ServeHTTP(rec, req)
 	if rec.Code != 200 || rec.Body.String() != "12345" {
 		t.Fatalf("%d %q", rec.Code, rec.Body.String())
 	}
-	req = httptest.NewRequest(http.MethodGet, "/webhook?hub.verify_token=bad&hub.challenge=12345", nil)
-	rec = httptest.NewRecorder()
+	for _, q := range []string{
+		"hub.mode=subscribe&hub.verify_token=bad&hub.challenge=12345",
+		"hub.mode=unsubscribe&hub.verify_token=tok&hub.challenge=12345",
+		"hub.verify_token=tok&hub.challenge=12345",
+	} {
+		req = httptest.NewRequest(http.MethodGet, "/webhook?"+q, nil)
+		rec = httptest.NewRecorder()
+		w.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s: code %d", q, rec.Code)
+		}
+	}
+}
+
+func TestWebhookOversizeBody(t *testing.T) {
+	called := false
+	w := newWebhook("sec", "tok", func(context.Context, domain.Inbound) { called = true }, t.Logf)
+	body := `{"pad":"` + strings.Repeat("a", 1<<20) + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(body))
+	req.Header.Set("X-Hub-Signature-256", sign(body, "sec"))
+	rec := httptest.NewRecorder()
 	w.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("code %d", rec.Code)
+	w.wg.Wait()
+	if rec.Code < 400 || called {
+		t.Fatalf("code %d called %v", rec.Code, called)
+	}
+}
+
+func TestWebhookHandlerPanicRecovered(t *testing.T) {
+	w := newWebhook("sec", "tok", func(context.Context, domain.Inbound) { panic("boom") }, t.Logf)
+	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(fixture))
+	req.Header.Set("X-Hub-Signature-256", sign(fixture, "sec"))
+	w.ServeHTTP(httptest.NewRecorder(), req)
+	w.wg.Wait() // would crash the test binary without recover
+}
+
+func TestWebhookNilHandlerPanics(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected panic")
+		}
+	}()
+	NewWebhook("sec", "tok", nil, nil)
+}
+
+func TestWebhookLogsStatusErrors(t *testing.T) {
+	var logged string
+	w := newWebhook("sec", "tok", func(context.Context, domain.Inbound) {}, func(f string, a ...any) {
+		logged += fmt.Sprintf(f, a...) + "\n"
+	})
+	body := `{"entry":[{"changes":[{"value":{"statuses":[{"id":"s1","status":"failed","errors":[{"code":131047,"title":"Re-engagement"}]}]}}]}]}`
+	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(body))
+	req.Header.Set("X-Hub-Signature-256", sign(body, "sec"))
+	w.ServeHTTP(httptest.NewRecorder(), req)
+	w.wg.Wait()
+	if !strings.Contains(logged, "131047") {
+		t.Fatalf("log lacks code: %q", logged)
 	}
 }

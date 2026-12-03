@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/mariodragut/whatsapp-chat/internal/domain"
 )
@@ -71,11 +72,41 @@ func TestClientSendShapes(t *testing.T) {
 }
 
 func TestClientButtonLimits(t *testing.T) {
-	c := NewClient("http://127.0.0.1:1", "v23.0", "P", "T", nil)
-	bs := make([]domain.Button, 4)
-	err := c.Send(context.Background(), domain.Outbound{To: "1", Kind: domain.OutButtons, Text: "x", Buttons: bs})
-	if err == nil {
-		t.Fatal("expected error for 4 buttons")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("server must not be hit for invalid button counts")
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "v23.0", "P", "T", srv.Client())
+	for _, n := range []int{0, 4} {
+		err := c.Send(context.Background(), domain.Outbound{To: "1", Kind: domain.OutButtons, Text: "x", Buttons: make([]domain.Button, n)})
+		if err == nil {
+			t.Fatalf("expected error for %d buttons", n)
+		}
+	}
+}
+
+func TestButtonTitleRuneTruncation(t *testing.T) {
+	title := "Aprobă cererea șefului țării" // cut at 20 runes lands after ș/ț region
+	p, err := buildPayload(domain.Outbound{To: "1", Kind: domain.OutButtons, Text: "x", Buttons: []domain.Button{{ID: "a", Title: title}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(p)
+	var got struct {
+		Interactive struct {
+			Action struct {
+				Buttons []struct {
+					Reply struct{ Title string } `json:"reply"`
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	tt := got.Interactive.Action.Buttons[0].Reply.Title
+	if !utf8.ValidString(tt) || utf8.RuneCountInString(tt) != 20 || tt != string([]rune(title)[:20]) {
+		t.Fatalf("bad title %q (%d runes)", tt, utf8.RuneCountInString(tt))
 	}
 }
 
@@ -106,7 +137,9 @@ func TestClientNonJSONError(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := NewClient(srv.URL, "", "P", "T", nil)
-	if err := c.Send(context.Background(), domain.Outbound{To: "1", Kind: domain.OutText, Text: "x"}); err == nil {
-		t.Fatal("expected error")
+	err := c.Send(context.Background(), domain.Outbound{To: "1", Kind: domain.OutText, Text: "x"})
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.Code != 502 {
+		t.Fatalf("expected *APIError code 502, got %v", err)
 	}
 }
