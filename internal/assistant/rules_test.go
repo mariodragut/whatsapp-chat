@@ -50,6 +50,14 @@ func TestHandle(t *testing.T) {
 		{"status", "cererile mele", State{}, KindStatus, "", 0, "", "", State{}},
 		{"status2", "Status", State{}, KindStatus, "", 0, "", "", State{}},
 		{"cancel", "anulez", State{Item: "casti"}, KindReply, "", 0, "", "Am anulat cererea în curs.", State{}},
+		{"glued", "30casti", State{}, KindRequest, "casti", 30, "Militari", "", State{}},
+		{"castigul", "vreau castigul", State{}, KindReply, "", 0, "", "ciment", State{}},
+		{"cascaval", "vreau cascaval", State{}, KindReply, "", 0, "", "ciment", State{}},
+		{"need", "am nevoie de 30 casti la santierul Pipera", State{}, KindRequest, "casti", 30, "Pipera", "", State{}},
+		{"saci", "trimiteti 5 saci de ciment pe santier Militari", State{}, KindRequest, "ciment", 5, "Militari", "", State{}},
+		{"pentru o echipa", "casti pentru o echipa", State{}, KindReply, "", 0, "", "câte", State{Item: "casti"}},
+		{"pentru 10 oameni", "casti, pentru 10 oameni", State{}, KindReply, "", 0, "", "câte", State{Item: "casti"}},
+		{"status keeps state", "status", State{Item: "casti", Qty: 5}, KindStatus, "", 0, "", "", State{}},
 		{"greeting", "Salut", State{}, KindReply, "", 0, "", "bocanci", State{}},
 	}
 	for _, c := range cases {
@@ -68,6 +76,28 @@ func TestHandle(t *testing.T) {
 				t.Fatalf("state %+v want %+v", res.State, c.st)
 			}
 		})
+	}
+}
+
+func TestStatusKeepsState(t *testing.T) {
+	r := NewRules(DefaultCatalog())
+	in := State{Item: "casti", Qty: 5}
+	res, _ := r.Handle(context.Background(), Turn{Text: "status", State: in})
+	if res.Kind != KindStatus || res.State != in {
+		t.Fatalf("got %+v", res)
+	}
+}
+
+func TestMultiTurnBareSite(t *testing.T) {
+	r := NewRules(DefaultCatalog())
+	var st State
+	var res Result
+	for _, txt := range []string{"casti", "20", "Pipera"} {
+		res, _ = r.Handle(context.Background(), Turn{Text: txt, State: st})
+		st = res.State
+	}
+	if res.Kind != KindRequest || res.Item != "casti" || res.Qty != 20 || res.Site != "Pipera" {
+		t.Fatalf("got %+v", res)
 	}
 }
 

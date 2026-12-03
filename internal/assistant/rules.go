@@ -33,34 +33,52 @@ func Fold(s string) string {
 	return string(out)
 }
 
+// numberWords are unambiguous number words.
 var numberWords = map[string]int{
-	"unu": 1, "una": 1, "un": 1, "o": 1, "doi": 2, "doua": 2, "trei": 3, "patru": 4,
+	"doi": 2, "doua": 2, "trei": 3, "patru": 4,
 	"cinci": 5, "sase": 6, "sapte": 7, "opt": 8, "noua": 9, "zece": 10,
-	"unsprezece": 11, "doisprezece": 12, "doua sprezece": 12, "treisprezece": 13,
+	"unsprezece": 11, "doisprezece": 12, "treisprezece": 13,
 	"paisprezece": 14, "cincisprezece": 15, "saisprezece": 16, "saptesprezece": 17,
 	"optsprezece": 18, "nouasprezece": 19, "douazeci": 20, "treizeci": 30,
-	"patruzeci": 40, "cincizeci": 50, "o suta": 100, "suta": 100,
+	"patruzeci": 40, "cincizeci": 50, "suta": 100,
 }
 
+// weakNumberWords count only directly before an item.
+var weakNumberWords = map[string]int{"o": 1, "un": 1, "una": 1, "unu": 1}
+
 var siteStops = map[string]bool{"pentru": true, "pana": true, "maine": true}
+
+var inflections = []string{"ului", "uri", "ul", "le", "a", "e", "i"}
 
 type token struct {
 	text       string
 	start, end int // rune offsets
 }
 
+// tokenize splits on non-alphanumerics and at digit/letter boundaries.
 func tokenize(runes []rune) []token {
 	var toks []token
 	start := -1
-	for i := 0; i <= len(runes); i++ {
-		in := i < len(runes) && (unicode.IsLetter(runes[i]) || unicode.IsDigit(runes[i]))
-		if in && start < 0 {
-			start = i
-		} else if !in && start >= 0 {
-			toks = append(toks, token{string(runes[start:i]), start, i})
+	flush := func(end int) {
+		if start >= 0 {
+			toks = append(toks, token{string(runes[start:end]), start, end})
 			start = -1
 		}
 	}
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			flush(i)
+			continue
+		}
+		if start >= 0 && unicode.IsDigit(runes[start]) != unicode.IsDigit(r) {
+			flush(i)
+		}
+		if start < 0 {
+			start = i
+		}
+	}
+	flush(len(runes))
 	return toks
 }
 
@@ -73,36 +91,55 @@ func hasPunct(runes []rune) bool {
 	return false
 }
 
-// extractSite returns the site name (original casing) and the indexes of the
-// tokens it consumed, including the "santier(ul)" keyword.
+// siteFrom collects site words starting at token index from, stopping at
+// punctuation or a stop word. It returns the original-casing text and the
+// consumed token indexes.
+func siteFrom(orig []rune, toks []token, from int) (string, map[int]bool) {
+	used := map[int]bool{}
+	last := -1
+	for j := from; j < len(toks); j++ {
+		if siteStops[toks[j].text] {
+			break
+		}
+		if j > from && hasPunct(orig[toks[j-1].end:toks[j].start]) {
+			break
+		}
+		used[j] = true
+		last = j
+	}
+	if last < 0 {
+		return "", used
+	}
+	return string(orig[toks[from].start:toks[last].end]), used
+}
+
+// extractSite finds "santier(ul) <words>"; the keyword token is included in
+// the consumed indexes.
 func extractSite(orig []rune, toks []token) (string, map[int]bool) {
 	for i, t := range toks {
 		if !strings.HasPrefix(t.text, "santier") {
 			continue
 		}
-		used := map[int]bool{i: true}
-		j := i + 1
-		last := -1
-		for ; j < len(toks); j++ {
-			if siteStops[toks[j].text] || hasPunct(orig[toks[j-1].end:toks[j].start]) {
-				break
-			}
-			used[j] = true
-			last = j
-		}
-		if last < 0 {
-			return "", used
-		}
-		return string(orig[toks[i+1].start:toks[last].end]), used
+		site, used := siteFrom(orig, toks, i+1)
+		used[i] = true
+		return site, used
 	}
 	return "", nil
 }
 
-func (r *Rules) findItem(toks []token) string {
-	for _, t := range toks {
-		for _, c := range r.catalog {
-			for _, syn := range c.Synonyms {
-				if strings.HasPrefix(t.text, syn) {
+// itemKey returns the catalog key for a token: the whole token or the token
+// minus a short inflection suffix must equal a synonym.
+func (r *Rules) itemKey(tok string) string {
+	cands := []string{tok}
+	for _, suf := range inflections {
+		if strings.HasSuffix(tok, suf) && len(tok) > len(suf) {
+			cands = append(cands, strings.TrimSuffix(tok, suf))
+		}
+	}
+	for _, c := range r.catalog {
+		for _, syn := range c.Synonyms {
+			for _, cand := range cands {
+				if cand == syn {
 					return c.Key
 				}
 			}
@@ -111,15 +148,43 @@ func (r *Rules) findItem(toks []token) string {
 	return ""
 }
 
-func findQty(toks []token, skip map[int]bool) int {
+func (r *Rules) findItem(toks []token, skip map[int]bool) string {
+	for i, t := range toks {
+		if skip[i] {
+			continue
+		}
+		if k := r.itemKey(t.text); k != "" {
+			return k
+		}
+	}
+	return ""
+}
+
+// beforeItem reports whether token i is directly followed by an item token,
+// optionally through "de".
+func (r *Rules) beforeItem(toks []token, i int) bool {
+	j := i + 1
+	if j < len(toks) && toks[j].text == "de" {
+		j++
+	}
+	return j < len(toks) && r.itemKey(toks[j].text) != ""
+}
+
+func (r *Rules) findQty(toks []token, skip map[int]bool) int {
 	for i, t := range toks {
 		if skip[i] {
 			continue
 		}
 		if n, err := strconv.Atoi(t.text); err == nil && n > 0 {
+			if i > 0 && toks[i-1].text == "pentru" {
+				continue
+			}
 			return n
 		}
-		if n, ok := numberWords[t.text]; ok {
+		if n, ok := numberWords[t.text]; ok && (len(toks) == 1 || r.beforeItem(toks, i)) {
+			return n
+		}
+		if n, ok := weakNumberWords[t.text]; ok && r.beforeItem(toks, i) {
 			return n
 		}
 	}
@@ -160,19 +225,25 @@ func (r *Rules) Handle(_ context.Context, t Turn) (Result, error) {
 		return Result{Kind: KindReply, Reply: "Am anulat cererea în curs."}, nil
 	}
 	if hasWord(toks, "status") || strings.Contains(ftext, "cererile mele") {
-		return Result{Kind: KindStatus}, nil
+		return Result{Kind: KindStatus, State: t.State}, nil
 	}
 
 	st := t.State
 	site, used := extractSite(orig, toks)
+	item := r.findItem(toks, used)
+	qty := r.findQty(toks, used)
+	if site == "" && item == "" && qty == 0 && st.Item != "" && st.Qty > 0 && st.Site == "" {
+		// Bare answer to "which site?".
+		site, _ = siteFrom(orig, toks, 0)
+	}
 	if site != "" {
 		st.Site = site
 	}
-	if item := r.findItem(toks); item != "" {
+	if item != "" {
 		st.Item = item
 	}
-	if q := findQty(toks, used); q > 0 {
-		st.Qty = q
+	if qty > 0 {
+		st.Qty = qty
 	}
 
 	if st == (State{}) {
