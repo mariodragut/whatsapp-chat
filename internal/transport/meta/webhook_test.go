@@ -170,3 +170,50 @@ func TestWebhookLogsStatusErrors(t *testing.T) {
 		t.Fatalf("log lacks code: %q", logged)
 	}
 }
+
+func TestWebhookStatusFunc(t *testing.T) {
+	type call struct {
+		to, status string
+		errs       []APIErrorDetail
+	}
+	var mu sync.Mutex
+	var calls []call
+	inbound := 0
+	w := newWebhook("sec", "tok", func(context.Context, domain.Inbound) { inbound++ }, t.Logf,
+		WithStatusFunc(func(to, status string, errs []APIErrorDetail) {
+			mu.Lock()
+			defer mu.Unlock()
+			calls = append(calls, call{to, status, errs})
+		}))
+	body := `{"entry":[{"changes":[{"value":{"statuses":[` +
+		`{"id":"s1","status":"delivered","recipient_id":"40700000001"},` +
+		`{"id":"s2","status":"failed","recipient_id":"40700000003","errors":[{"code":131047,"title":"Re-engagement message"}]}` +
+		`]}}]}]}`
+	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(body))
+	req.Header.Set("X-Hub-Signature-256", sign(body, "sec"))
+	rec := httptest.NewRecorder()
+	w.ServeHTTP(rec, req)
+	w.wg.Wait()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if len(calls) != 2 || inbound != 0 {
+		t.Fatalf("calls %+v, inbound %d", calls, inbound)
+	}
+	if c := calls[0]; c.to != "40700000001" || c.status != "delivered" || len(c.errs) != 0 {
+		t.Fatalf("first call %+v", c)
+	}
+	if c := calls[1]; c.to != "40700000003" || c.status != "failed" || len(c.errs) != 1 ||
+		c.errs[0] != (APIErrorDetail{Code: 131047, Title: "Re-engagement message"}) {
+		t.Fatalf("second call %+v", c)
+	}
+
+	// Unsigned bodies never reach the callback.
+	calls = nil
+	req = httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(body))
+	w.ServeHTTP(httptest.NewRecorder(), req)
+	w.wg.Wait()
+	if len(calls) != 0 {
+		t.Fatalf("unsigned status reached callback: %+v", calls)
+	}
+}

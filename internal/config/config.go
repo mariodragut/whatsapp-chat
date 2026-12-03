@@ -56,7 +56,7 @@ func Load(getenv func(string) string) (Config, error) {
 	c := Config{
 		Mode:            str("MODE", "sim"),
 		Port:            num("PORT", 8080),
-		BasicUser:       str("BASIC_AUTH_USER", ""),
+		BasicUser:       str("BASIC_AUTH_USER", "admin"),
 		BasicPass:       str("BASIC_AUTH_PASS", ""),
 		SimEnabled:      boolean("SIM_ENABLED", true),
 		MetaToken:       str("META_ACCESS_TOKEN", ""),

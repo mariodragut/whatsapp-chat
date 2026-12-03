@@ -34,26 +34,52 @@ func VerifySignature(body []byte, header, appSecret string) bool {
 	return hmac.Equal(got, m.Sum(nil))
 }
 
+// APIErrorDetail is one entry of a status update's errors[] array.
+type APIErrorDetail struct {
+	Code  int    `json:"code"`
+	Title string `json:"title"`
+}
+
+// StatusFunc receives every message status update (sent, delivered, read,
+// failed). Delivery failures such as 131047 (re-engagement: the 24h window
+// is closed) usually arrive only here, asynchronously, not as a Send error.
+type StatusFunc func(recipient, status string, errs []APIErrorDetail)
+
+// WebhookOption configures NewWebhook.
+type WebhookOption func(*webhook)
+
+// WithStatusFunc registers a callback for status updates. It runs outside
+// the HTTP request, after Meta has been answered.
+func WithStatusFunc(f StatusFunc) WebhookOption {
+	return func(w *webhook) { w.onStatus = f }
+}
+
 type webhook struct {
 	secret, verifyToken string
 	h                   transport.InboundHandler
 	logf                func(string, ...any)
+	onStatus            StatusFunc
 	wg                  sync.WaitGroup // tracks dispatch goroutines; used by tests
 }
 
-// NewWebhook returns the handler for GET (subscription verify) and POST (signed events).
-func NewWebhook(appSecret, verifyToken string, h transport.InboundHandler, logf func(string, ...any)) http.Handler {
-	return newWebhook(appSecret, verifyToken, h, logf)
+// NewWebhook returns the handler for GET (subscription verify) and POST
+// (signed events). Options are optional; existing calls are unchanged.
+func NewWebhook(appSecret, verifyToken string, h transport.InboundHandler, logf func(string, ...any), opts ...WebhookOption) http.Handler {
+	return newWebhook(appSecret, verifyToken, h, logf, opts...)
 }
 
-func newWebhook(appSecret, verifyToken string, h transport.InboundHandler, logf func(string, ...any)) *webhook {
+func newWebhook(appSecret, verifyToken string, h transport.InboundHandler, logf func(string, ...any), opts ...WebhookOption) *webhook {
 	if h == nil {
 		panic("meta: NewWebhook requires a non-nil handler")
 	}
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	return &webhook{secret: appSecret, verifyToken: verifyToken, h: h, logf: logf}
+	w := &webhook{secret: appSecret, verifyToken: verifyToken, h: h, logf: logf}
+	for _, o := range opts {
+		o(w)
+	}
+	return w
 }
 
 func (w *webhook) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
@@ -83,9 +109,12 @@ func (w *webhook) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			rw.WriteHeader(http.StatusOK)
 			return
 		}
-		msgs := w.extract(p)
+		msgs, statuses := w.extract(p)
 		rw.WriteHeader(http.StatusOK)
-		if len(msgs) == 0 {
+		if w.onStatus == nil {
+			statuses = nil
+		}
+		if len(msgs) == 0 && len(statuses) == 0 {
 			return
 		}
 		w.wg.Add(1)
@@ -96,6 +125,9 @@ func (w *webhook) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 					w.logf("webhook: handler panic: %v", r)
 				}
 			}()
+			for _, s := range statuses {
+				w.onStatus(s.RecipientID, s.Status, s.Errors)
+			}
 			for _, in := range msgs {
 				w.h(context.Background(), in)
 			}
@@ -110,17 +142,17 @@ type payload struct {
 		Changes []struct {
 			Value struct {
 				Messages []message `json:"messages"`
-				Statuses []struct {
-					ID     string `json:"id"`
-					Status string `json:"status"`
-					Errors []struct {
-						Code  int    `json:"code"`
-						Title string `json:"title"`
-					} `json:"errors"`
-				} `json:"statuses"`
+				Statuses []status  `json:"statuses"`
 			} `json:"value"`
 		} `json:"changes"`
 	} `json:"entry"`
+}
+
+type status struct {
+	ID          string           `json:"id"`
+	Status      string           `json:"status"`
+	RecipientID string           `json:"recipient_id"`
+	Errors      []APIErrorDetail `json:"errors"`
 }
 
 type message struct {
@@ -142,8 +174,9 @@ type message struct {
 	} `json:"button"`
 }
 
-func (w *webhook) extract(p payload) []domain.Inbound {
+func (w *webhook) extract(p payload) ([]domain.Inbound, []status) {
 	var out []domain.Inbound
+	var statuses []status
 	for _, e := range p.Entry {
 		for _, c := range e.Changes {
 			for _, s := range c.Value.Statuses {
@@ -151,7 +184,8 @@ func (w *webhook) extract(p payload) []domain.Inbound {
 				for _, e := range s.Errors {
 					errs = append(errs, strconv.Itoa(e.Code)+" "+e.Title)
 				}
-				w.logf("webhook: status %s %s errors=[%s]", s.ID, s.Status, strings.Join(errs, "; "))
+				w.logf("webhook: status %s %s to %s errors=[%s]", s.ID, s.Status, s.RecipientID, strings.Join(errs, "; "))
+				statuses = append(statuses, s)
 			}
 			for _, m := range c.Value.Messages {
 				in := domain.Inbound{ID: m.ID, From: m.From, Channel: domain.ChannelWhatsApp, At: time.Now()}
@@ -173,5 +207,5 @@ func (w *webhook) extract(p payload) []domain.Inbound {
 			}
 		}
 	}
-	return out
+	return out, statuses
 }

@@ -86,6 +86,9 @@ func TestSSEReceivesEntry(t *testing.T) {
 	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
 		t.Fatalf("content-type %q", ct)
 	}
+	if xa := resp.Header.Get("X-Accel-Buffering"); xa != "no" {
+		t.Fatalf("X-Accel-Buffering %q, want no", xa)
+	}
 	// Headers are flushed after subscribing, so the subscriber exists by now.
 	_ = h.Send(context.Background(), domain.Outbound{To: "1", Kind: domain.OutText, Text: "ping"})
 	line := make(chan string, 1)
@@ -190,5 +193,41 @@ func TestIDsDifferAcrossHubs(t *testing.T) {
 	}
 	if ia.ID == "" || ia.ID == ib.ID {
 		t.Fatalf("ids %q %q", ia.ID, ib.ID)
+	}
+}
+
+func TestSendBodyLimit(t *testing.T) {
+	h := NewHub()
+	called := false
+	srv := httptest.NewServer(h.Handler(func(context.Context, domain.Inbound) { called = true }))
+	defer srv.Close()
+	big := `{"from":"40722111222","text":"` + strings.Repeat("x", 70<<10) + `"}`
+	resp, err := http.Post(srv.URL+"/send", "application/json", strings.NewReader(big))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 400 || called {
+		t.Fatalf("oversized body: status %d, called %v", resp.StatusCode, called)
+	}
+}
+
+func TestSendContextOutlivesRequest(t *testing.T) {
+	h := NewHub()
+	var ctxErr error
+	srv := httptest.NewServer(h.Handler(func(ctx context.Context, _ domain.Inbound) {
+		ctxErr = ctx.Err()
+		if ctx.Done() != nil {
+			ctxErr = fmt.Errorf("handler context is cancellable")
+		}
+	}))
+	defer srv.Close()
+	resp, err := http.Post(srv.URL+"/send", "application/json", strings.NewReader(`{"from":"40722111222","text":"x"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if ctxErr != nil {
+		t.Fatal(ctxErr)
 	}
 }

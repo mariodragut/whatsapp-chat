@@ -113,7 +113,7 @@ func run() error {
 	if metaOn {
 		webhook = meta.NewWebhook(cfg.MetaAppSecret, cfg.MetaVerifyToken, engine.HandleInbound, func(format string, args ...any) {
 			slog.Warn(fmt.Sprintf(format, args...), "component", "webhook")
-		})
+		}, meta.WithStatusFunc(deliveryFailedLogger(st)))
 	}
 
 	if cfg.BasicPass == "" {
@@ -197,6 +197,36 @@ func run() error {
 	}
 	slog.Info("stopped")
 	return nil
+}
+
+// eventLogger is the part of the store deliveryFailedLogger needs.
+type eventLogger interface {
+	LogEvent(ctx context.Context, kind, detail string) error
+}
+
+// deliveryFailedLogger turns failed Meta status updates (for example 131047,
+// window closed, which Meta reports asynchronously) into "delivery_failed"
+// dashboard events: "<recipient> <code> <title>".
+func deliveryFailedLogger(st eventLogger) meta.StatusFunc {
+	return func(recipient, status string, errs []meta.APIErrorDetail) {
+		if status != "failed" {
+			return
+		}
+		if err := st.LogEvent(context.Background(), "delivery_failed", deliveryFailedDetail(recipient, errs)); err != nil {
+			slog.Warn("log delivery_failed", "recipient", recipient, "err", err)
+		}
+	}
+}
+
+func deliveryFailedDetail(recipient string, errs []meta.APIErrorDetail) string {
+	if len(errs) == 0 {
+		return recipient + " unknown error"
+	}
+	parts := make([]string, len(errs))
+	for i, e := range errs {
+		parts[i] = fmt.Sprintf("%d %s", e.Code, e.Title)
+	}
+	return recipient + " " + strings.Join(parts, "; ")
 }
 
 // buildSenders maps each channel to its transport. MODE=sim routes every

@@ -23,8 +23,13 @@ func TestConfigDefaults(t *testing.T) {
 		c.TplPing != "hello_world" || c.TplLang != "ro" || c.DBPath != "data/demo.db" ||
 		c.UsersFile != "users.yaml" || c.StockFile != "stock.yaml" ||
 		c.StockURL != "http://127.0.0.1:8080/dummy/stock" ||
-		c.EtaStockDays != 2 || c.EtaPurchaseDays != 5 || c.WindowHours != 24 {
+		c.EtaStockDays != 2 || c.EtaPurchaseDays != 5 || c.WindowHours != 24 ||
+		c.BasicUser != "admin" {
 		t.Fatalf("%+v", c)
+	}
+	c, err = Load(env(map[string]string{"BASIC_AUTH_PASS": "x", "BASIC_AUTH_USER": "boss"}))
+	if err != nil || c.BasicUser != "boss" {
+		t.Fatalf("BASIC_AUTH_USER override: %q %v", c.BasicUser, err)
 	}
 }
 

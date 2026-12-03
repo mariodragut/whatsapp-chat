@@ -17,7 +17,10 @@ import (
 	"github.com/mariodragut/whatsapp-chat/internal/users"
 )
 
-const maxHistory = 500
+const (
+	maxHistory  = 500
+	maxSendBody = 64 << 10 // bytes
+)
 
 // Entry is one line of the simulated conversation.
 type Entry struct {
@@ -126,7 +129,7 @@ func (h *Hub) Handler(in transport.InboundHandler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /send", func(w http.ResponseWriter, r *http.Request) {
 		var req sendReq
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxSendBody)).Decode(&req); err != nil {
 			http.Error(w, "bad json", http.StatusBadRequest)
 			return
 		}
@@ -144,7 +147,9 @@ func (h *Hub) Handler(in transport.InboundHandler) http.Handler {
 			shown = msg.ButtonID
 		}
 		e := h.record(Entry{Phone: from, Dir: "in", Msg: domain.Outbound{To: from, Kind: domain.OutText, Text: shown}, In: &msg})
-		in(r.Context(), *e.In)
+		// The engine's work (stock calls, sends) must not be cut short when
+		// the browser drops the request.
+		in(context.WithoutCancel(r.Context()), *e.In)
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /history", func(w http.ResponseWriter, r *http.Request) {
@@ -161,6 +166,7 @@ func (h *Hub) Handler(in transport.InboundHandler) http.Handler {
 		defer h.unsubscribe(ch)
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("X-Accel-Buffering", "no") // nginx must not buffer SSE
 		w.WriteHeader(http.StatusOK)
 		fl.Flush()
 		heartbeat := time.NewTicker(25 * time.Second)
