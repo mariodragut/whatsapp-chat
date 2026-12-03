@@ -37,7 +37,7 @@ set -a; . ./.env; set +a        # or export the variables your own way
 go run ./cmd/server
 ```
 
-Open `http://localhost:8080/` (dashboard) and `http://localhost:8080/sim` (simulator);
+Open `http://localhost:8080/dashboard` (dashboard) and `http://localhost:8080/sim` (simulator);
 both ask for the basic auth credentials. With `MODE=sim`, users configured for the
 `whatsapp` channel are routed to the simulator too, so no Meta setup is needed.
 
@@ -150,7 +150,7 @@ signature remains the real control.
 
 ## Demo script
 
-Open `/sim` (one pane per simulated user) and the dashboard `/` in a second tab.
+Open `/sim` (one pane per simulated user) and the dashboard `/dashboard` in a second tab.
 
 0. **Open the windows.** On a fresh database nobody's 24h window is open, simulated users
    included, so the first approval request would be queued instead of shown. Before

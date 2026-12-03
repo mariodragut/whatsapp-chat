@@ -71,8 +71,7 @@ func New(d Deps) http.Handler {
 
 	// Routes behind basic auth.
 	prot := http.NewServeMux()
-	prot.HandleFunc("GET /{$}", s.page("index.html"))
-	prot.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
+	prot.HandleFunc("GET /dashboard", s.page("index.html"))
 	prot.HandleFunc("GET /api/state", s.state)
 	prot.HandleFunc("POST /api/age", s.age)
 	if d.Hub != nil {
@@ -98,8 +97,11 @@ func New(d Deps) http.Handler {
 		}))
 	}
 
-	// Open routes.
+	// Open routes. The landing page and static assets reveal no data; every
+	// other path falls through to the authenticated handler.
 	root := http.NewServeMux()
+	root.HandleFunc("GET /{$}", s.page("landing.html"))
+	root.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte("ok\n"))
