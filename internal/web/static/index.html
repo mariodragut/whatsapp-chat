@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dashboard · Procurement Bot</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body data-page="dashboard">
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">PB</span>Procurement Bot<small>WhatsApp demo</small></div>
+    <nav class="nav">
+      <a href="/" class="active">Dashboard</a>
+      <a href="/sim" id="nav-sim" hidden>Simulator</a>
+    </nav>
+    <div class="status"><span class="dot" id="live-dot"></span><span id="live-text">Connecting…</span></div>
+  </header>
+  <main>
+    <div class="grid">
+      <section class="card span-2">
+        <h2>Requests <span class="count" id="n-requests">0</span></h2>
+        <div class="table-wrap" id="t-requests"></div>
+      </section>
+      <section class="card">
+        <h2>Users &amp; 24h window <span class="count" id="n-users">0</span></h2>
+        <div class="table-wrap" id="t-users"></div>
+      </section>
+      <section class="card">
+        <h2>Stock levels <span class="count" id="n-stock">0</span></h2>
+        <div class="table-wrap" id="t-stock"></div>
+      </section>
+      <section class="card">
+        <h2>Outbound queue <span class="count" id="n-queue">0</span></h2>
+        <div class="table-wrap" id="t-queue"></div>
+      </section>
+      <section class="card">
+        <h2>Recent events <span class="count" id="n-events">0</span></h2>
+        <div class="table-wrap" id="t-events"></div>
+      </section>
+    </div>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>
