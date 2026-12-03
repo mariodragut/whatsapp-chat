@@ -1,0 +1,17 @@
+# Host setup before first run (the container runs as uid 65532, not root):
+#   mkdir -p data && chown 65532:65532 data
+#   cp users.example.yaml users.yaml && cp stock.example.yaml stock.yaml   # then edit
+services:
+  whatsapp-demo:
+    build: .
+    image: whatsapp-demo
+    container_name: whatsapp-demo
+    user: "65532:65532"
+    ports:
+      - "127.0.0.1:3014:8080"
+    env_file: .env
+    volumes:
+      - ./data:/app/data
+      - ./users.yaml:/app/users.yaml:ro
+      - ./stock.yaml:/app/stock.yaml:ro
+    restart: unless-stopped
