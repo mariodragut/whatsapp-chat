@@ -27,7 +27,7 @@ those replacements matter more than polish.
    cannot be blocked by Meta account setup or template approval.
 3. Runs **on real WhatsApp** (Meta Cloud API, test number) when credentials are set.
 4. No impersonation: only whitelisted numbers act, only the accountant can approve.
-5. The 24-hour customer-service-window trap is documented thoroughly (Romanian),
+5. The 24-hour customer-service-window trap is documented thoroughly (in English),
    with workarounds, and the demo implements the main workaround.
 6. Deployable on contabo-vps as a Docker container behind the existing nginx +
    Cloudflare setup at `whatsapp-demo.mario-theodor.ro`.
@@ -148,13 +148,13 @@ if they are not approved (or not usable from the test number) in time, the queue
 `STOCK_URL`, `DB_PATH`, `ETA_STOCK_DAYS`, `ETA_PURCHASE_DAYS`.
 `both` = real WhatsApp plus simulator side by side (same logic, same DB).
 
-### Documentation (Romanian, in repo)
+### Documentation (English, in repo)
 
 - `README.md` — what it is, run locally (`go run`, Docker), Meta account setup step by
   step (developer account → app → WhatsApp → test number → add recipients → app secret
   → permanent system-user token → webhook URL + verify token + subscribe `messages`),
   deploy to VPS with `sm add`, demo script.
-- `docs/whatsapp-fereastra-24h.md` — the trap in depth: what the window is, who it
+- `docs/whatsapp-24h-window.md` — the trap in depth: what the window is, who it
   affects in this flow (accountant **and** requester when approval takes >24h),
   templates (categories, approval, buttons in templates, variables), pricing state as of
   2026-12 with sources and a "verify before relying" note, test-number limits, and
@@ -162,7 +162,7 @@ if they are not approved (or not usable from the test number) in time, the queue
   demo does); fallback channel (email/SMS/web approval link signed with a token);
   keeping windows warm (fragile); Click-to-WhatsApp entry windows (not applicable);
   unofficial clients (no). Plus what changes for production.
-- `docs/securitate.md` — anti-impersonation: signature verification, whitelist/roles,
+- `docs/security.md` — anti-impersonation: signature verification, whitelist/roles,
   approval only from accountant, idempotency, simulator lockdown, residual risks
   (stolen/unlocked phone, SIM swap, shared phones) and mitigations (PIN for amounts over
   a threshold, approval expiry, audit log).
