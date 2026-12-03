@@ -9,12 +9,12 @@ users:
   - phone: "+40700000001"
     name: "Ion Popescu"
     role: site_manager
-    site: "Santier Nord"
+    site: "Pipera"
     channel: sim
   - phone: "+40700000002"
     name: "Maria Ionescu"
     role: site_manager
-    site: "Santier Sud"
+    site: "Militari"
   - phone: "+40700000003"
     name: "Ana Georgescu"
     role: accountant

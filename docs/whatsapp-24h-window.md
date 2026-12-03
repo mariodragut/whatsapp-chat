@@ -15,16 +15,27 @@ On the WhatsApp Business Platform (Cloud API) you cannot message a user freely.
 - Only a message **from the user** reopens the window. Your own messages, a delivered or read receipt, or a template that you send do not. A user replying to a template (text or a quick-reply button tap) does open it.
 - The window is **per user and per business number**. It is not per conversation topic.
 
-What you see when you break the rule, in the Cloud API response (and in webhook `statuses`):
+What you see when you break the rule:
 
 | Error | Meaning |
 |---|---|
-| `131047` | Re-engagement message: more than 24h since the user's last message, and you sent a non-template message. The demo treats this as "window closed" (`meta.IsWindowClosed`) even when its own clock says open |
+| `131047` | Re-engagement message: more than 24h since the user's last message, and you sent a non-template message |
 | `131030` | Recipient not in the allowed list. Test-number only (see section 6) |
 
-Do not rely on your own clock alone. Your clock can drift from Meta's view (a message
-that arrived while your server was down, retries, a webhook you dropped). The demo
-uses its own clock first and treats `131047` as the authority.
+**`131047` usually arrives asynchronously.** The send call typically succeeds (HTTP 200
+with a message id) and the failure comes later, in the webhook, as a status update with
+`status: "failed"` and the code in `statuses[].errors`. Only sometimes is it returned
+synchronously in the API response.
+
+So the demo relies on **its own 24h clock** (the last inbound time it stored per user) to
+decide between free-form, template and queue. Asynchronous failures from the webhook are
+logged as `delivery_failed` events ("<recipient> <code> <title>") and shown on the
+dashboard (`meta.WithStatusFunc`, wired in `cmd/server/main.go`); they do not re-queue the
+message. The synchronous path, where the API itself answers `131047`
+(`meta.IsWindowClosed`), is a fallback: the outbox then treats the window as closed even
+if its clock says open. Your clock can drift from Meta's view (a message that arrived
+while your server was down, a webhook you dropped), which is why production should act
+on the asynchronous failures too (section 8).
 
 ## 2. Where this flow hits the trap
 
@@ -101,15 +112,21 @@ demo sends `approve:<id>` and `reject:<id>` and the engine parses exactly those.
 
 Create these in WhatsApp Manager > Message templates. Category **Utility**, language
 **Romanian (`ro`)**. The body is user-facing, so it is in Romanian. Names must match
-`TPL_APPROVAL` and `TPL_UPDATE`; `.env.example` uses `approval_request` and `request_update`.
+`TPL_APPROVAL` and `TPL_UPDATE`. `.env.example` ships both blank (queue + ping path);
+the suggested names are `approval_request` and `request_update`.
 
 ### 4.1 Approval request (`approval_request`)
 
 Body:
 
 ```
-🛒 Cerere #{{5}} de la {{1}} (șantier {{4}}): trebuie cumpărate {{2}} {{3}}. Sunteți de acord?
+🛒 Cerere #{{5}} de la {{1}} (șantier {{4}}). Articol: {{3}}. Cantitate de cumpărat: {{2}}. Sunteți de acord?
 ```
+
+The wording is deliberately neutral. A fixed sentence such as "trebuie cumpărate {{2}} {{3}}"
+only agrees for some items and counts (Romanian needs "cumpărați" for "saci de ciment",
+"cumpărată" for one item, and "30 **de** căști" from 20 up). Rendered example: "🛒 Cerere #12
+de la Ion Popescu (șantier Pipera). Articol: căști. Cantitate de cumpărat: 15. Sunteți de acord?"
 
 Parameters, in the order the engine sends them (`tplParams` in `internal/workflow/engine.go`):
 
@@ -117,7 +134,7 @@ Parameters, in the order the engine sends them (`tplParams` in `internal/workflo
 |---|---|---|
 | `{{1}}` | Requester name | Ion Popescu |
 | `{{2}}` | Quantity to buy | 15 |
-| `{{3}}` | Item | căști |
+| `{{3}}` | Item (plural display name) | căști |
 | `{{4}}` | Site | Pipera |
 | `{{5}}` | Request id | 12 |
 
@@ -139,7 +156,7 @@ Actualizare cerere: {{1}}
 ```
 
 `{{1}}` is a free-text summary (the same text the engine would have sent in the window,
-for example "✅ Achiziția a fost aprobată. Cele 30 căști vor ajunge ... în aproximativ 5 zile.").
+for example "✅ Achiziția a fost aprobată. Cele 30 de căști vor ajunge pe șantierul Pipera în aproximativ 5 zile.").
 No buttons.
 
 Caveats for a one-variable "wrapper" template:
@@ -210,7 +227,7 @@ you can keep one on a real phone and the rest in the simulator.
 The outbox (`internal/outbox/outbox.go`) decides per message:
 
 1. Pick the sender by the user's `channel`.
-2. Window open (last inbound within `WINDOW_HOURS`): send as is. If the API answers `131047`, treat as closed.
+2. Window open by the demo's own clock (last inbound within `WINDOW_HOURS`): send as is. If the API answers `131047` synchronously (the fallback path), treat as closed. If Meta reports it later in the webhook's `statuses[].errors`, the dashboard shows a `delivery_failed` event and the message is not retried.
 3. Window closed and a template exists for this kind (`TPL_APPROVAL` for approvals, `TPL_UPDATE` for updates): send the template with the params and button payloads. Delivery = `template`.
 4. Otherwise: store in the SQLite queue and send the `TPL_PING` template (`hello_world`, `en_US`) as a nudge, at most once per hour per number. Delivery = `queued`.
 5. When the user next writes anything, `OnInbound` records the time and flushes the queue in order, re-checking each message.
@@ -220,7 +237,8 @@ State is visible in the dashboard (per-user window status, queue). The "⏩ +25h
 Known weaknesses of the demo path, worth knowing before you trust it:
 
 - The ping text is the generic `hello_world`. The user gets an unexplained greeting and may ignore it.
-- The ping rate limit is in memory, so it resets on restart.
+- The ping is rate-limited to once per hour per number, in memory, so it resets on restart. A second run of the trap for the same number within an hour queues the message without a new ping.
+- An asynchronous `131047` (or any failed status) is only logged as `delivery_failed`. The message is not queued again; the user has to write and the sender has to repeat the action.
 - If the user never writes, the queued approval is never delivered. There is no expiry or escalation. Production needs both.
 - The queue has no maximum age. A request approved weeks later would flush stale messages.
 
@@ -230,14 +248,14 @@ Known weaknesses of the demo path, worth knowing before you trust it:
 2. **Real number and business verification.** Lifts the 5-recipient limit, allows your own display name, and unlocks higher messaging limits.
 3. **Decide delivery guarantees.** Approvals that matter should have a fallback channel (section 7, row 3) and an escalation when nobody answers.
 4. **Add expiry and reminders.** Expire stale approval requests, remind accountants through a template, and tell the requester when something expires.
-5. **Use delivery statuses.** The webhook delivers `statuses[]` (sent, delivered, read, failed). The demo only logs them. Production should record failures and trigger the fallback.
+5. **Use delivery statuses.** The webhook delivers `statuses[]` (sent, delivered, read, failed). The demo logs failed ones as `delivery_failed` dashboard events. Production should tie each status to its message id, re-queue on `131047` and trigger the fallback.
 6. **Watch the cost.** Count billed messages per request now that in-window messages are billed. Cut chatter (for example, avoid confirmation messages that add no information).
 7. **Permanent token and monitoring.** Alert on `131047`, `131030` and token-expiry errors.
 8. **Replace the dummies** (LLM, inventory) as described in the README.
 
 ## 9. Debug checklist
 
-- Message "sent" but nothing arrives: check the error code in the API response and webhook `statuses`. `131047` means window closed. `131030` means the number is not on the test list.
+- Message "sent" but nothing arrives: check the dashboard for `delivery_failed` events (from webhook `statuses[].errors`) and the server log. `131047` means window closed. `131030` means the number is not on the test list.
 - Buttons on a template do nothing: the tap arrives as type `button` with `button.payload`. Make sure the webhook parses it.
 - Template rejected: check category, variable examples, and parameters at the start or end of the body.
 - Works for you but not for the accountant: they never messaged the test number, or are not among the 5 verified recipients.

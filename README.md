@@ -16,11 +16,11 @@ Both sit behind interfaces so they can be replaced with real systems (see
 ## The flow
 
 1. Site manager: "vreau 30 de căști pe șantierul Pipera".
-2. Bot checks stock (15 available) and replies: "Avem pe stoc 15 căști. Pentru restul de 15 așteptăm aprobarea de achiziție. ..."
-3. Each accountant gets an interactive message with buttons **Aprob / Resping**.
-4. The accountant taps **Aprob**.
-5. The site manager gets "Achiziția a fost aprobată. Cele 30 căști vor ajunge ... în aproximativ 5 zile."
-6. The other accountants are told who decided (the first tap wins; a second tap gets "deja aprobată").
+2. Bot checks stock (15 available) and replies: "Avem pe stoc 15 căști. Pentru încă 15 căști așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #1)"
+3. Each accountant gets an interactive message with buttons **Aprob / Resping**: "🛒 Cerere #1 de la Ion Popescu (șantier Pipera): trebuie cumpărate 15 căști (15 sunt pe stoc). Sunteți de acord?"
+4. The accountant taps **Aprob** and gets "Decizia a fost transmisă către Ion Popescu."
+5. The site manager gets "✅ Achiziția a fost aprobată. Cele 30 de căști vor ajunge pe șantierul Pipera în aproximativ 5 zile."
+6. The other accountants are told who decided ("Cererea #1 a fost aprobată de Ana Georgescu."). The first tap wins; a later tap gets "Cererea #1 a fost deja aprobată de Ana Georgescu."
 
 Fully in stock: no approval, direct confirmation with ETA. Zero stock: the whole quantity goes to approval.
 Reject: the requester is told the in-stock part is coming and the rest was rejected.
@@ -44,12 +44,15 @@ both ask for the basic auth credentials. With `MODE=sim`, users configured for t
 ### Docker
 
 ```sh
-cp .env.example .env && cp users.example.yaml users.yaml && cp stock.example.yaml stock.yaml
+mkdir -p data && sudo chown 65532:65532 data
+cp stock.example.yaml stock.yaml && cp users.example.yaml users.yaml && chmod 644 users.yaml stock.yaml
+cp .env.example .env && chmod 600 .env    # set BASIC_AUTH_PASS
 docker compose up -d --build
 ```
 
 The container listens on 8080 and is published as `127.0.0.1:3014:8080`. SQLite lives in
-`./data` (mounted volume).
+`./data` (mounted volume). See [Deploy to the VPS](#deploy-to-the-vps) for why the
+`data` ownership and the file copies must come before `docker compose up`.
 
 ## Configuration
 
@@ -79,9 +82,9 @@ All settings are environment variables (see `.env.example`).
 | `ETA_PURCHASE_DAYS` | `5` | ETA for the purchased part. The approval message quotes the max of the two |
 | `WINDOW_HOURS` | `24` | Window length since the user's last inbound message |
 
-Note: `.env.example` ships `TPL_APPROVAL=approval_request` and `TPL_UPDATE=request_update`.
-Those templates only work once you create them (see the 24h doc). Until then, blank both
-variables so the queue + `hello_world` nudge path is used.
+`.env.example` ships `TPL_APPROVAL` and `TPL_UPDATE` blank, so out-of-window messages use
+the queue + `hello_world` nudge path. Once Meta has approved the templates described in
+the 24h doc, set them (suggested names: `approval_request`, `request_update`).
 
 `users.yaml` maps each phone number to a name, a role (`site_manager` with a default
 `site`, or `accountant`) and an optional `channel` (`whatsapp` or `sim`). In `MODE=both`
@@ -115,26 +118,61 @@ approved in WhatsApp Manager; see [docs/whatsapp-24h-window.md](docs/whatsapp-24
 
 The VPS runs nginx behind Cloudflare; apps run as Docker containers bound to `127.0.0.1`.
 
-1. Copy the repo to `/opt/whatsapp-demo` on the VPS.
-2. Write `.env` (start with `MODE=sim` and a random `BASIC_AUTH_PASS`) and `users.yaml` there. Neither is committed.
-3. `cd /opt/whatsapp-demo && docker compose up -d --build`.
-4. Publish with the site manager command: `sm add` (subdomain `whatsapp-demo`, port `3014`).
-5. Check `curl https://whatsapp-demo.mario-theodor.ro/healthz` returns 200.
-6. After Meta is configured, switch `MODE=both`, then `docker compose up -d` again.
+1. Copy the repo to `/var/www/whatsapp-demo` on the VPS (the VPS convention for apps).
+2. Prepare the host files, before the first `docker compose up`:
+
+   ```sh
+   cd /var/www/whatsapp-demo
+   mkdir -p data && chown 65532:65532 data && cp stock.example.yaml stock.yaml && cp users.example.yaml users.yaml && chmod 644 users.yaml stock.yaml && cp .env.example .env && chmod 600 .env
+   ```
+
+   Why: the image is distroless and runs as uid `65532`, not root, so it can only write
+   the SQLite file if it owns `data/`, and it can only read the bind-mounted
+   `users.yaml`/`stock.yaml` if they are world-readable. If a bind-mount source such as
+   `users.yaml` does not exist, Docker silently creates a root-owned **directory** with
+   that name and the server fails to start. `.env` holds secrets and is read by Docker
+   Compose on the host, not by the container, so it stays `600`.
+3. Edit `.env` (start with `MODE=sim` and a random `BASIC_AUTH_PASS`) and `users.yaml`
+   (real names and numbers). Neither is committed.
+4. `docker compose up -d --build`.
+5. Publish it with the site manager:
+   `sm add whatsapp-demo 3014 --container whatsapp-demo --title "WhatsApp demo"`.
+6. Check `curl https://whatsapp-demo.mario-theodor.ro/healthz` returns 200.
+7. After Meta is configured, switch `MODE=both`, then `docker compose up -d` again.
+
+If Meta's webhook verification or deliveries fail while `/healthz` works, check Cloudflare:
+Bot Fight Mode or a WAF managed challenge on `/webhook` blocks Meta's servers, which cannot
+solve challenges. Exempt the path `/webhook`: a WAF custom rule with the **Skip** action
+(URI path equals `/webhook`) covers WAF and rate-limit challenges, and Super Bot Fight Mode
+can be skipped the same way. The free-plan Bot Fight Mode cannot be skipped per path
+(verify in the Cloudflare dashboard); if it blocks Meta, turn it off for the zone. The HMAC
+signature remains the real control.
 
 ## Demo script
 
 Open `/sim` (one pane per simulated user) and the dashboard `/` in a second tab.
 
+0. **Open the windows.** On a fresh database nobody's 24h window is open, simulated users
+   included, so the first approval request would be queued instead of shown. Before
+   anything else, each pane (and each real phone in `MODE=both`) sends `salut`. The site
+   manager gets the help text, the accountant gets "Bună! Cererile de achiziție vă sunt
+   trimise automat aici. …". The dashboard now shows every window as open.
+   Alternatively, skip this step and present the queue as the deliberate first act: the
+   request lands in the dashboard **queue**, the accountant gets the `hello_world` nudge,
+   and their first message delivers the queued approval.
 1. **Request.** As the site manager type: `vreau 30 de căști pe șantierul Pipera`.
-2. **Stock reply.** The bot answers that 15 are in stock and the rest awaits approval.
+2. **Stock reply.** "Avem pe stoc 15 căști. Pentru încă 15 căști așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #1)"
 3. **Approval request.** The accountant pane shows the message with **Aprob / Resping**. The dashboard shows the request as `awaiting_approval`.
 4. **Approve.** Tap **Aprob** in the accountant pane.
-5. **ETA.** The site manager pane shows the approval and "aproximativ 5 zile".
-6. **Second tap.** With two accountants, the other one tapping gets "deja aprobată de ...".
+5. **ETA.** The site manager pane shows "✅ Achiziția a fost aprobată. Cele 30 de căști vor ajunge pe șantierul Pipera în aproximativ 5 zile."
+6. **Second tap.** With two accountants, the other one tapping gets "Cererea #1 a fost deja aprobată de …".
 
-Other cases: "vreau 10 căști" (fully in stock), a site manager sending a forged `approve:1`
-(refused), an unknown number (one polite refusal), "cererile mele" (status list).
+Other cases: "vreau 20 de mănuși" (fully in stock: "✅ Avem pe stoc toate cele 20 de perechi
+de mănuși. …"; the 15 helmets are reserved by then, so a second helmet request has zero stock),
+"vreau ciment" (the bot asks "De câți saci de ciment aveți nevoie?"), a site manager typing
+`approve:1` as text or tapping a forged button (refused with "Doar contabilitatea poate
+aproba achiziții." and a `forbidden_approval` event; the text never reaches the parser),
+an unknown number (one polite refusal), "cererile mele" (status list).
 
 ### Showing the 24h trap
 
@@ -143,6 +181,14 @@ Other cases: "vreau 10 căști" (fully in stock), a site manager sending a forge
 3. Trigger another request. The approval message cannot be sent as a free-form message: with `TPL_APPROVAL` set it goes out as a template, otherwise it appears in the dashboard **queue** and the `hello_world` nudge is sent.
 4. Have the accountant write anything. The window reopens and the queued message is delivered.
 5. Repeat for the site manager: press **"⏩ +25h"** on their pane, approve, and watch the ETA message get queued until they write again.
+
+The `hello_world` nudge is rate-limited to once per hour per number (in memory, reset on
+restart). Within the same hour, a second run of the trap for the same number queues the
+message but sends no new nudge, so plan one run per number, or use the other site manager.
+
+On real WhatsApp, Meta usually reports a closed window (`131047`) asynchronously in the
+webhook's `statuses[].errors`, not in the send response. The demo relies on its own 24h
+clock to decide; asynchronous failures appear on the dashboard as `delivery_failed` events.
 
 ## Moving to production / replacing the dummies
 
