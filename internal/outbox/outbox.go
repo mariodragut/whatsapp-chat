@@ -52,6 +52,9 @@ func New(st *store.Store, dir *users.Directory, senders map[domain.Channel]trans
 	if now == nil {
 		now = time.Now
 	}
+	if cfg.Window <= 0 {
+		cfg.Window = 24 * time.Hour
+	}
 	return &Outbox{st: st, dir: dir, senders: senders, cfg: cfg, now: now, pings: map[string]time.Time{}}
 }
 
@@ -59,7 +62,11 @@ func New(st *store.Store, dir *users.Directory, senders map[domain.Channel]trans
 func (o *Outbox) WindowOpen(ctx context.Context, phone string) bool {
 	phone = users.Normalize(phone)
 	last, ok, err := o.st.LastInbound(ctx, phone)
-	if err != nil || !ok {
+	if err != nil {
+		_ = o.st.LogEvent(ctx, "window_error", fmt.Sprintf("%s: %v", phone, err))
+		return false
+	}
+	if !ok {
 		return false
 	}
 	return o.now().Sub(last) < o.cfg.Window
@@ -105,10 +112,12 @@ func (o *Outbox) Send(ctx context.Context, m domain.Outbound, kind MsgKind, tplP
 			Name: name, Lang: o.cfg.TplLang, Params: tplParams, ButtonPayloads: tplPayloads,
 		}}
 		if err := snd.Send(ctx, tm); err != nil {
-			return "", fmt.Errorf("outbox: template to %s: %w", m.To, err)
+			// Never lose the message: log and fall through to the queue.
+			_ = o.st.LogEvent(ctx, "template_failed", fmt.Sprintf("%s %s: %v", m.To, kind, err))
+		} else {
+			o.event(ctx, "template", m.To, kind)
+			return Templated, nil
 		}
-		o.event(ctx, "template", m.To, kind)
-		return Templated, nil
 	}
 	if err := o.st.Enqueue(ctx, m); err != nil {
 		return "", fmt.Errorf("outbox: enqueue for %s: %w", m.To, err)
@@ -153,14 +162,22 @@ func (o *Outbox) OnInbound(ctx context.Context, phone string, at time.Time) erro
 	}
 	var first error
 	for _, m := range msgs {
-		if _, err := o.Send(ctx, m, KindChat, nil, nil); err != nil {
-			_ = o.st.LogEvent(ctx, "flush", fmt.Sprintf("%s failed: %v", phone, err))
+		d, err := o.Send(ctx, m, KindChat, nil, nil)
+		switch {
+		case err != nil:
+			// TakeQueue already deleted the row: put the message back.
+			if qerr := o.st.Enqueue(context.WithoutCancel(ctx), m); qerr != nil {
+				_ = o.st.LogEvent(context.WithoutCancel(ctx), "flush", fmt.Sprintf("%s lost message: %v", phone, qerr))
+			}
+			_ = o.st.LogEvent(context.WithoutCancel(ctx), "requeued", fmt.Sprintf("%s failed: %v", phone, err))
 			if first == nil {
 				first = err
 			}
-			continue
+		case d == Sent || d == Templated:
+			o.event(ctx, "flush", phone, KindChat)
+		default:
+			o.event(ctx, "requeued", phone, KindChat)
 		}
-		o.event(ctx, "flush", phone, KindChat)
 	}
 	return first
 }

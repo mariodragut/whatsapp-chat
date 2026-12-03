@@ -61,11 +61,18 @@ func setup(t *testing.T, cfg Config) *env {
 	return e
 }
 
+func (e *env) setLast(t *testing.T, phone string, at time.Time) {
+	t.Helper()
+	if err := e.st.SetLastInbound(e.ctx, phone, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func txt(to, s string) domain.Outbound { return domain.Outbound{To: to, Kind: domain.OutText, Text: s} }
 
 func TestOpenWindowSent(t *testing.T) {
 	e := setup(t, Config{})
-	e.st.SetLastInbound(e.ctx, waPhone, e.now.Add(-time.Hour))
+	e.setLast(t, waPhone, e.now.Add(-time.Hour))
 	d, err := e.o.Send(e.ctx, txt("+"+waPhone, "hi"), KindChat, nil, nil)
 	if err != nil || d != Sent {
 		t.Fatalf("got %v %v", d, err)
@@ -77,13 +84,16 @@ func TestOpenWindowSent(t *testing.T) {
 
 func TestClosedTemplated(t *testing.T) {
 	e := setup(t, Config{TplApproval: "approval_tpl", TplLang: "ro"})
-	e.st.SetLastInbound(e.ctx, waPhone, e.now.Add(-25*time.Hour))
+	e.setLast(t, waPhone, e.now.Add(-25*time.Hour))
 	d, err := e.o.Send(e.ctx, txt(waPhone, "x"), KindApproval, []string{"a", "b"}, []string{"approve:1", "reject:1"})
 	if err != nil || d != Templated {
 		t.Fatalf("got %v %v", d, err)
 	}
+	if len(e.wa.calls) != 1 {
+		t.Fatalf("calls %+v", e.wa.calls)
+	}
 	m := e.wa.calls[0]
-	if m.Kind != domain.OutTemplate || m.Template.Name != "approval_tpl" || m.Template.Lang != "ro" ||
+	if m.Template == nil || len(m.Template.ButtonPayloads) != 2 || m.Kind != domain.OutTemplate || m.Template.Name != "approval_tpl" || m.Template.Lang != "ro" ||
 		len(m.Template.Params) != 2 || m.Template.ButtonPayloads[1] != "reject:1" {
 		t.Fatalf("bad template %+v", m)
 	}
@@ -91,14 +101,14 @@ func TestClosedTemplated(t *testing.T) {
 
 func TestClosedQueuedAndPingOnce(t *testing.T) {
 	e := setup(t, Config{TplPing: "ping_tpl"})
-	e.st.SetLastInbound(e.ctx, waPhone, e.now.Add(-25*time.Hour))
+	e.setLast(t, waPhone, e.now.Add(-25*time.Hour))
 	for i := 0; i < 2; i++ {
 		d, err := e.o.Send(e.ctx, txt(waPhone, "m"), KindUpdate, nil, nil)
 		if err != nil || d != Queued {
 			t.Fatalf("got %v %v", d, err)
 		}
 	}
-	if len(e.wa.calls) != 1 || e.wa.calls[0].Template.Name != "ping_tpl" || e.wa.calls[0].Template.Lang != "en_US" {
+	if len(e.wa.calls) != 1 || e.wa.calls[0].Template == nil || e.wa.calls[0].Template.Name != "ping_tpl" || e.wa.calls[0].Template.Lang != "en_US" {
 		t.Fatalf("pings %+v", e.wa.calls)
 	}
 	q, _ := e.st.ListQueue(e.ctx)
@@ -106,7 +116,9 @@ func TestClosedQueuedAndPingOnce(t *testing.T) {
 		t.Fatalf("queue %d", len(q))
 	}
 	e.now = e.now.Add(61 * time.Minute)
-	e.o.Send(e.ctx, txt(waPhone, "m"), KindUpdate, nil, nil)
+	if _, err := e.o.Send(e.ctx, txt(waPhone, "m"), KindUpdate, nil, nil); err != nil {
+		t.Fatal(err)
+	}
 	if len(e.wa.calls) != 2 {
 		t.Fatalf("expected second ping after 1h, got %d", len(e.wa.calls))
 	}
@@ -141,7 +153,7 @@ func TestOnInboundFlushesFIFO(t *testing.T) {
 
 func TestWindowClosedErrorQueues(t *testing.T) {
 	e := setup(t, Config{TplPing: "p"})
-	e.st.SetLastInbound(e.ctx, waPhone, e.now.Add(-time.Hour))
+	e.setLast(t, waPhone, e.now.Add(-time.Hour))
 	e.wa.err = &meta.APIError{Code: 131047}
 	d, err := e.o.Send(e.ctx, txt(waPhone, "m"), KindChat, nil, nil)
 	if err != nil || d != Queued {
@@ -154,7 +166,7 @@ func TestWindowClosedErrorQueues(t *testing.T) {
 
 func TestOtherErrorNotQueued(t *testing.T) {
 	e := setup(t, Config{})
-	e.st.SetLastInbound(e.ctx, waPhone, e.now)
+	e.setLast(t, waPhone, e.now)
 	e.wa.err = &meta.APIError{Code: 500}
 	if _, err := e.o.Send(e.ctx, txt(waPhone, "m"), KindChat, nil, nil); err == nil {
 		t.Fatal("want error")
@@ -166,7 +178,7 @@ func TestOtherErrorNotQueued(t *testing.T) {
 
 func TestSimUsesSimSender(t *testing.T) {
 	e := setup(t, Config{})
-	e.st.SetLastInbound(e.ctx, simPhone, e.now)
+	e.setLast(t, simPhone, e.now)
 	d, err := e.o.Send(e.ctx, txt(simPhone, "m"), KindChat, nil, nil)
 	if err != nil || d != Sent || len(e.sim.calls) != 1 || len(e.wa.calls) != 0 {
 		t.Fatalf("%v %v", d, err)
@@ -177,5 +189,95 @@ func TestUnknownUser(t *testing.T) {
 	e := setup(t, Config{})
 	if _, err := e.o.Send(e.ctx, txt("999", "m"), KindChat, nil, nil); err == nil {
 		t.Fatal("want error")
+	}
+}
+
+func TestChatKindNeverTemplated(t *testing.T) {
+	e := setup(t, Config{TplApproval: "a", TplUpdate: "u"})
+	e.setLast(t, waPhone, e.now.Add(-25*time.Hour))
+	d, err := e.o.Send(e.ctx, txt(waPhone, "m"), KindChat, nil, nil)
+	if err != nil || d != Queued || len(e.wa.calls) != 0 {
+		t.Fatalf("%v %v %+v", d, err, e.wa.calls)
+	}
+}
+
+func TestUpdateKindUsesTplUpdate(t *testing.T) {
+	e := setup(t, Config{TplApproval: "a", TplUpdate: "upd", TplLang: "ro"})
+	e.setLast(t, waPhone, e.now.Add(-25*time.Hour))
+	d, err := e.o.Send(e.ctx, txt(waPhone, "m"), KindUpdate, []string{"p"}, nil)
+	if err != nil || d != Templated || len(e.wa.calls) != 1 || e.wa.calls[0].Template.Name != "upd" {
+		t.Fatalf("%v %v %+v", d, err, e.wa.calls)
+	}
+}
+
+// fails the first call with 131047, then succeeds.
+type onceClosed struct {
+	fakeSender
+	n int
+}
+
+func (f *onceClosed) Send(ctx context.Context, m domain.Outbound) error {
+	f.n++
+	if f.n == 1 {
+		return &meta.APIError{Code: 131047}
+	}
+	return f.fakeSender.Send(ctx, m)
+}
+
+func TestWindowClosedErrorUsesTemplate(t *testing.T) {
+	e := setup(t, Config{TplApproval: "approval_tpl", TplLang: "ro"})
+	o := &onceClosed{}
+	e.o.senders[domain.ChannelWhatsApp] = o
+	e.setLast(t, waPhone, e.now.Add(-time.Hour))
+	d, err := e.o.Send(e.ctx, txt(waPhone, "m"), KindApproval, nil, nil)
+	if err != nil || d != Templated || len(o.calls) != 1 || o.calls[0].Template.Name != "approval_tpl" {
+		t.Fatalf("%v %v %+v", d, err, o.calls)
+	}
+}
+
+func TestFlushFailureRequeues(t *testing.T) {
+	e := setup(t, Config{})
+	if _, err := e.o.Send(e.ctx, txt(waPhone, "keep"), KindChat, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	e.wa.err = &meta.APIError{Code: 500}
+	if err := e.o.OnInbound(e.ctx, waPhone, e.now); err == nil {
+		t.Fatal("want error")
+	}
+	q, _ := e.st.ListQueue(e.ctx)
+	if len(q) != 1 || q[0].Msg.Text != "keep" {
+		t.Fatalf("queue %+v", q)
+	}
+	e.wa.err = nil
+	if err := e.o.OnInbound(e.ctx, waPhone, e.now); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.wa.calls) != 1 || e.wa.calls[0].Text != "keep" {
+		t.Fatalf("%+v", e.wa.calls)
+	}
+}
+
+func TestTemplateFailureFallsBackToQueue(t *testing.T) {
+	e := setup(t, Config{TplApproval: "a"})
+	e.setLast(t, waPhone, e.now.Add(-25*time.Hour))
+	e.wa.err = &meta.APIError{Code: 500}
+	d, err := e.o.Send(e.ctx, txt(waPhone, "m"), KindApproval, nil, nil)
+	if err != nil || d != Queued {
+		t.Fatalf("%v %v", d, err)
+	}
+	if q, _ := e.st.ListQueue(e.ctx); len(q) != 1 {
+		t.Fatal("not queued")
+	}
+}
+
+func TestWindowBoundary(t *testing.T) {
+	e := setup(t, Config{})
+	e.setLast(t, waPhone, e.now.Add(-24*time.Hour))
+	if e.o.WindowOpen(e.ctx, waPhone) {
+		t.Fatal("exactly 24h should be closed")
+	}
+	e.setLast(t, waPhone, e.now.Add(-24*time.Hour+time.Second))
+	if !e.o.WindowOpen(e.ctx, waPhone) {
+		t.Fatal("24h-1s should be open")
 	}
 }
