@@ -121,14 +121,14 @@ func do(h http.Handler, method, path, body string, auth bool) *httptest.Response
 
 func TestAuth(t *testing.T) {
 	e := newEnv(t, true)
-	w := do(e.h, "GET", "/", "", false)
+	w := do(e.h, "GET", "/dashboard", "", false)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("no auth: got %d, want 401", w.Code)
 	}
 	if got := w.Header().Get("WWW-Authenticate"); got != `Basic realm="whatsapp-demo"` {
 		t.Fatalf("WWW-Authenticate = %q", got)
 	}
-	if w := do(e.h, "GET", "/", "", true); w.Code != http.StatusOK {
+	if w := do(e.h, "GET", "/dashboard", "", true); w.Code != http.StatusOK {
 		t.Fatalf("with auth: got %d, want 200", w.Code)
 	}
 	// Wrong password.
@@ -139,17 +139,39 @@ func TestAuth(t *testing.T) {
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong pass: got %d, want 401", w.Code)
 	}
-	for _, p := range []string{"/sim", "/sim/api/history", "/api/state", "/static/app.js"} {
+	for _, p := range []string{"/sim", "/sim/api/history", "/api/state", "/foo", "/dashboard"} {
 		if w := do(e.h, "GET", p, "", false); w.Code != http.StatusUnauthorized {
 			t.Errorf("%s without auth: got %d, want 401", p, w.Code)
 		}
 	}
 }
 
+func TestLandingIsPublicAndEmpty(t *testing.T) {
+	e := newEnv(t, true)
+	w := do(e.h, "GET", "/", "", false)
+	if w.Code != http.StatusOK {
+		t.Fatalf("/ without auth: got %d, want 200", w.Code)
+	}
+	body := w.Body.String()
+	for _, leak := range []string{"40700000", "Ion Popescu", "Maria Ionescu", "Ana Georgescu", "Santier"} {
+		if strings.Contains(body, leak) {
+			t.Errorf("landing leaks %q", leak)
+		}
+	}
+	for _, want := range []string{"WhatsApp procurement demo", `href="/dashboard"`, `href="/sim"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("landing missing %q", want)
+		}
+	}
+	if w := do(e.h, "GET", "/static/style.css", "", false); w.Code != http.StatusOK {
+		t.Errorf("/static/style.css without auth: got %d, want 200", w.Code)
+	}
+}
+
 func TestEmptyPasswordFailsClosed(t *testing.T) {
 	e := newEnv(t, false)
 	h := web.New(web.Deps{Store: e.st, BasicUser: "", BasicPass: ""})
-	r := httptest.NewRequest("GET", "/", nil)
+	r := httptest.NewRequest("GET", "/dashboard", nil)
 	r.SetBasicAuth("", "")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
@@ -432,7 +454,7 @@ func mustDir(t *testing.T) *users.Directory {
 
 func TestPagesDenyFraming(t *testing.T) {
 	e := newEnv(t, true)
-	for _, p := range []string{"/", "/sim"} {
+	for _, p := range []string{"/", "/dashboard", "/sim"} {
 		w := do(e.h, "GET", p, "", true)
 		if w.Code != http.StatusOK {
 			t.Fatalf("%s: %d", p, w.Code)
