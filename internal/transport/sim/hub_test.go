@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,8 +32,14 @@ func TestSendPostCallsHandler(t *testing.T) {
 	if got.Kind != domain.InText || got.Text != "hello" || got.From != "40722111222" || got.Channel != domain.ChannelSim || got.ID != "sim-1" {
 		t.Fatalf("bad inbound %+v", got)
 	}
-	resp, _ = http.Post(srv.URL+"/send", "application/json", strings.NewReader(`{"from":"40722111222","button_id":"approve:3"}`))
+	resp, err = http.Post(srv.URL+"/send", "application/json", strings.NewReader(`{"from":"40722111222","button_id":"approve:3"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	resp.Body.Close()
+	if resp.StatusCode != 204 {
+		t.Fatalf("button status %d", resp.StatusCode)
+	}
 	if got.Kind != domain.InButton || got.ButtonID != "approve:3" {
 		t.Fatalf("bad button inbound %+v", got)
 	}
@@ -108,5 +116,62 @@ func TestHistoryCap(t *testing.T) {
 	}
 	if n := len(h.snapshot()); n != 500 {
 		t.Fatalf("len %d", n)
+	}
+}
+
+func TestSendBadRequests(t *testing.T) {
+	h := NewHub()
+	called := false
+	srv := httptest.NewServer(h.Handler(func(context.Context, domain.Inbound) { called = true }))
+	defer srv.Close()
+	for _, body := range []string{`not json`, `{"from":"","text":"x"}`, `{"from":"40722111222"}`} {
+		resp, err := http.Post(srv.URL+"/send", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 400 {
+			t.Fatalf("%q: status %d", body, resp.StatusCode)
+		}
+	}
+	if called || len(h.snapshot()) != 0 {
+		t.Fatal("bad requests must not reach the handler or history")
+	}
+}
+
+func TestConcurrentSendUniqueIDs(t *testing.T) {
+	h := NewHub()
+	var mu sync.Mutex
+	ids := map[string]bool{}
+	srv := httptest.NewServer(h.Handler(func(_ context.Context, in domain.Inbound) {
+		mu.Lock()
+		ids[in.ID] = true
+		mu.Unlock()
+	}))
+	defer srv.Close()
+	const n = 40
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			resp, err := http.Post(srv.URL+"/send", "application/json", strings.NewReader(`{"from":"40722111222","text":"x"}`))
+			if err == nil {
+				resp.Body.Close()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			_ = h.Send(context.Background(), domain.Outbound{To: "1", Kind: domain.OutText, Text: "y"})
+		}()
+	}
+	wg.Wait()
+	if len(ids) != n {
+		t.Fatalf("got %d unique ids, want %d", len(ids), n)
+	}
+	for _, e := range h.snapshot() {
+		if e.Dir == "in" && e.In.ID != fmt.Sprintf("sim-%d", e.Seq) {
+			t.Fatalf("id %s does not match seq %d", e.In.ID, e.Seq)
+		}
 	}
 }

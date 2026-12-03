@@ -20,12 +20,12 @@ const maxHistory = 500
 
 // Entry is one line of the simulated conversation.
 type Entry struct {
-	Seq   int64
-	At    time.Time
-	Phone string
-	Dir   string // "in" | "out"
-	Msg   domain.Outbound
-	In    *domain.Inbound
+	Seq   int64           `json:"seq"`
+	At    time.Time       `json:"at"`
+	Phone string          `json:"phone"`
+	Dir   string          `json:"dir"` // "in" | "out"
+	Msg   domain.Outbound `json:"msg"`
+	In    *domain.Inbound `json:"in"`
 }
 
 // Hub stores history and fans entries out to SSE subscribers.
@@ -47,6 +47,11 @@ func (h *Hub) record(e Entry) Entry {
 	h.seq++
 	e.Seq = h.seq
 	e.At = time.Now()
+	if e.In != nil {
+		in := *e.In
+		in.ID = fmt.Sprintf("sim-%d", e.Seq)
+		e.In = &in
+	}
 	h.history = append(h.history, e)
 	if len(h.history) > maxHistory {
 		h.history = append([]Entry(nil), h.history[len(h.history)-maxHistory:]...)
@@ -130,17 +135,12 @@ func (h *Hub) Handler(in transport.InboundHandler) http.Handler {
 		if req.ButtonID != "" {
 			msg.Kind, msg.ButtonID, msg.Text = domain.InButton, req.ButtonID, ""
 		}
-		h.mu.Lock()
-		next := h.seq + 1
-		h.mu.Unlock()
-		msg.ID = fmt.Sprintf("sim-%d", next)
 		shown := msg.Text
 		if shown == "" {
 			shown = msg.ButtonID
 		}
-		cp := msg
-		h.record(Entry{Phone: from, Dir: "in", Msg: domain.Outbound{To: from, Kind: domain.OutText, Text: shown}, In: &cp})
-		in(r.Context(), msg)
+		e := h.record(Entry{Phone: from, Dir: "in", Msg: domain.Outbound{To: from, Kind: domain.OutText, Text: shown}, In: &msg})
+		in(r.Context(), *e.In)
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /history", func(w http.ResponseWriter, r *http.Request) {
@@ -159,10 +159,15 @@ func (h *Hub) Handler(in transport.InboundHandler) http.Handler {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.WriteHeader(http.StatusOK)
 		fl.Flush()
+		heartbeat := time.NewTicker(25 * time.Second)
+		defer heartbeat.Stop()
 		for {
 			select {
 			case <-r.Context().Done():
 				return
+			case <-heartbeat.C:
+				fmt.Fprint(w, ": ping\n\n")
+				fl.Flush()
 			case e := <-ch:
 				b, _ := json.Marshal(e)
 				fmt.Fprintf(w, "data: %s\n\n", b)
