@@ -247,8 +247,10 @@
           .then(function () { ageBtn.disabled = false; });
       } }, '⏩ +25h');
 
-    pane.msgs = el('div', { class: 'msgs' }, el('div', { class: 'hint' },
-      unknown ? 'Messages from numbers that are not in the directory appear here.' : 'No messages yet. Say hello to the bot.'));
+    var hintText = unknown ? 'Messages from numbers that are not in the directory appear here.' : 'No messages yet. Say hello to the bot.';
+    pane.msgs = el('div', { class: 'msgs' });
+    pane.clear = function () { pane.msgs.replaceChildren(el('div', { class: 'hint' }, hintText)); };
+    pane.clear();
 
     var input = el('input', { type: 'text', placeholder: 'Type a message', 'aria-label': 'Message' });
     var form = el('form', { class: 'composer', onsubmit: function (ev) {
@@ -327,6 +329,17 @@
     });
   }
 
+  // rebuild clears every pane and re-renders from the server's history. The
+  // hub's seq restarts with the server, so a reconnect must not trust `seen`.
+  // Clearing happens before the fetch: live events that arrive meanwhile are
+  // rendered once and then skipped by the history pass.
+  function rebuild() {
+    seen = {};
+    Object.keys(panes).forEach(function (k) { panes[k].clear(); });
+    if (unknownPane) unknownPane.clear();
+    return loadHistory();
+  }
+
   var simState = null;
   function updateBadges() {
     if (!simState) return;
@@ -347,8 +360,9 @@
     var es = new EventSource('/sim/api/events');
     es.onopen = function () {
       setLive(true, 'Live');
-      // Fill anything that arrived between the history load and (re)connect.
-      loadHistory().catch(function () {});
+      // Rebuild from scratch: covers the gap since the last load and a
+      // server restart (seq numbers start over).
+      rebuild().catch(function () {});
     };
     es.onmessage = function (ev) {
       try { renderEntry(JSON.parse(ev.data)); } catch (err) { /* ignore malformed */ }

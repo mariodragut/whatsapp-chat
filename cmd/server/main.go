@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -14,6 +13,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -42,6 +43,11 @@ func run() error {
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
+	}
+	// The dummy stock service runs in this process, so an unset STOCK_URL
+	// must follow PORT (config's default assumes 8080).
+	if strings.TrimSpace(os.Getenv("STOCK_URL")) == "" {
+		cfg.StockURL = fmt.Sprintf("http://127.0.0.1:%d/dummy/stock", cfg.Port)
 	}
 
 	// Users without an explicit channel use the transport of the running mode.
@@ -74,18 +80,12 @@ func run() error {
 	if cfg.Mode == "sim" || cfg.SimEnabled {
 		hub = sim.NewHub()
 	}
-	senders := map[domain.Channel]transport.Sender{}
 	metaOn := cfg.Mode == "meta" || cfg.Mode == "both"
-	switch cfg.Mode {
-	case "sim":
-		senders[domain.ChannelSim] = hub
-		senders[domain.ChannelWhatsApp] = hub
-	case "meta", "both":
-		senders[domain.ChannelWhatsApp] = meta.NewClient("", cfg.MetaAPIVersion, cfg.MetaPhoneID, cfg.MetaToken, nil)
-		if hub != nil {
-			senders[domain.ChannelSim] = hub
-		}
+	var metaClient transport.Sender
+	if metaOn {
+		metaClient = meta.NewClient("", cfg.MetaAPIVersion, cfg.MetaPhoneID, cfg.MetaToken, nil)
 	}
+	senders := buildSenders(cfg.Mode, hub, metaClient)
 
 	ob := outbox.New(st, dir, senders, outbox.Config{
 		Window:      time.Duration(cfg.WindowHours) * time.Hour,
@@ -111,7 +111,9 @@ func run() error {
 
 	var webhook http.Handler
 	if metaOn {
-		webhook = meta.NewWebhook(cfg.MetaAppSecret, cfg.MetaVerifyToken, engine.HandleInbound, log.Printf)
+		webhook = meta.NewWebhook(cfg.MetaAppSecret, cfg.MetaVerifyToken, engine.HandleInbound, func(format string, args ...any) {
+			slog.Warn(fmt.Sprintf(format, args...), "component", "webhook")
+		})
 	}
 
 	if cfg.BasicPass == "" {
@@ -135,9 +137,17 @@ func run() error {
 	defer stop()
 
 	addr := net.JoinHostPort("", strconv.Itoa(cfg.Port))
+	// inflight tracks running handlers so the store is closed only after the
+	// last one returns, even when Shutdown times out and Close cuts streams.
+	var inflight sync.WaitGroup
+	tracked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inflight.Add(1)
+		defer inflight.Done()
+		handler.ServeHTTP(w, r)
+	})
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           handler,
+		Handler:           tracked,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		// The SSE route (/sim/api/events) clears its own write deadline.
@@ -176,5 +186,37 @@ func run() error {
 		slog.Warn("graceful shutdown timed out, closing", "err", err)
 		_ = srv.Close()
 	}
+	// Close does not wait for handlers; wait (bounded) before the deferred
+	// st.Close runs.
+	done := make(chan struct{})
+	go func() { inflight.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		slog.Warn("handlers still running after shutdown; closing store anyway")
+	}
+	slog.Info("stopped")
 	return nil
+}
+
+// buildSenders maps each channel to its transport. MODE=sim routes every
+// user (whatsapp channel included) through the hub, so the demo runs with no
+// Meta config. meta/both send whatsapp users through the Cloud API and sim
+// users through the hub when the simulator is enabled (hub != nil).
+func buildSenders(mode string, hub *sim.Hub, metaClient transport.Sender) map[domain.Channel]transport.Sender {
+	senders := map[domain.Channel]transport.Sender{}
+	if hub != nil {
+		senders[domain.ChannelSim] = hub
+	}
+	switch mode {
+	case "sim":
+		if hub != nil {
+			senders[domain.ChannelWhatsApp] = hub
+		}
+	case "meta", "both":
+		if metaClient != nil {
+			senders[domain.ChannelWhatsApp] = metaClient
+		}
+	}
+	return senders
 }

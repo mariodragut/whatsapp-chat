@@ -301,7 +301,12 @@ func TestSimAllUsers(t *testing.T) {
 			Sim bool `json:"sim"`
 		} `json:"users"`
 	}
-	json.Unmarshal(w.Body.Bytes(), &s)
+	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil {
+		t.Fatalf("decode state: %v (%s)", err, w.Body.String())
+	}
+	if len(s.Users) != 3 {
+		t.Fatalf("users: got %d, want 3", len(s.Users))
+	}
 	for i, u := range s.Users {
 		if !u.Sim {
 			t.Fatalf("user %d not sim-capable with SimAllUsers", i)
@@ -337,7 +342,12 @@ func TestAge(t *testing.T) {
 			WindowOpen bool   `json:"windowOpen"`
 		} `json:"users"`
 	}
-	json.Unmarshal(w.Body.Bytes(), &s)
+	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil {
+		t.Fatalf("decode state: %v (%s)", err, w.Body.String())
+	}
+	if len(s.Users) == 0 || s.Users[0].Phone != "40700000001" {
+		t.Fatalf("users: %+v", s.Users)
+	}
 	if s.Users[0].WindowOpen {
 		t.Fatal("window should be closed after +25h")
 	}
@@ -388,5 +398,88 @@ func TestUnknownPath404(t *testing.T) {
 	e := newEnv(t, true)
 	if w := do(e.h, "GET", "/nope", "", true); w.Code != http.StatusNotFound {
 		t.Fatalf("got %d", w.Code)
+	}
+}
+
+func TestWebhookNilIsBehindAuth(t *testing.T) {
+	e := newEnv(t, true)
+	h := web.New(web.Deps{Store: e.st, BasicUser: "admin", BasicPass: "secret"})
+	for _, m := range []string{"GET", "POST"} {
+		if w := do(h, m, "/webhook", "", false); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s /webhook with nil Webhook: got %d, want 401", m, w.Code)
+		}
+	}
+}
+
+// post sends an authenticated POST with the given headers.
+func post(h http.Handler, path, body string, hdr map[string]string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("POST", path, strings.NewReader(body))
+	r.SetBasicAuth("admin", "secret")
+	for k, v := range hdr {
+		r.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestCSRF(t *testing.T) {
+	e := newEnv(t, true)
+	if err := e.st.SetLastInbound(context.Background(), "40700000001", e.now); err != nil {
+		t.Fatal(err)
+	}
+	send := `{"from":"+40700000003","button_id":"approve:1"}`
+	age := `{"phone":"40700000001","hours":25}`
+	forbidden := []struct {
+		name string
+		hdr  map[string]string
+	}{
+		{"no content type", map[string]string{}},
+		{"text/plain", map[string]string{"Content-Type": "text/plain"}},
+		{"form", map[string]string{"Content-Type": "application/x-www-form-urlencoded"}},
+		{"json lookalike", map[string]string{"Content-Type": "application/jsonp"}},
+		{"cross-site", map[string]string{"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site"}},
+		{"foreign origin", map[string]string{"Content-Type": "application/json", "Origin": "https://evil.test"}},
+		{"null origin", map[string]string{"Content-Type": "application/json", "Origin": "null"}},
+	}
+	for _, path := range []string{"/sim/api/send", "/api/age"} {
+		body := send
+		if path == "/api/age" {
+			body = age
+		}
+		for _, c := range forbidden {
+			if w := post(e.h, path, body, c.hdr); w.Code != http.StatusForbidden {
+				t.Errorf("%s %s: got %d, want 403", path, c.name, w.Code)
+			}
+		}
+	}
+	if len(e.engine.got) != 0 {
+		t.Fatalf("engine reached by a rejected request: %+v", e.engine.got)
+	}
+	if last, _, _ := e.st.LastInbound(context.Background(), "40700000001"); !last.Equal(e.now) {
+		t.Fatalf("age applied by a rejected request: %v", last)
+	}
+
+	ok := map[string]string{
+		"Content-Type":   "application/json; charset=utf-8",
+		"Origin":         "http://example.com", // httptest default Host
+		"Sec-Fetch-Site": "same-origin",
+	}
+	if w := post(e.h, "/sim/api/send", send, ok); w.Code != http.StatusNoContent {
+		t.Fatalf("same-origin send: got %d %s", w.Code, w.Body.String())
+	}
+	if len(e.engine.got) != 1 {
+		t.Fatalf("engine got %d messages, want 1", len(e.engine.got))
+	}
+	if w := post(e.h, "/api/age", age, ok); w.Code != http.StatusOK {
+		t.Fatalf("same-origin age: got %d %s", w.Code, w.Body.String())
+	}
+	// Non-browser clients (curl) send neither Origin nor Sec-Fetch-Site.
+	if w := post(e.h, "/api/age", age, map[string]string{"Content-Type": "application/json"}); w.Code != http.StatusOK {
+		t.Fatalf("plain json age: got %d %s", w.Code, w.Body.String())
+	}
+	// GETs are unaffected.
+	if w := do(e.h, "GET", "/api/state", "", true); w.Code != http.StatusOK {
+		t.Fatalf("GET state: %d", w.Code)
 	}
 }

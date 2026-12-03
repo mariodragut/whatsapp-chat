@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"net/http"
+	"net/url"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/mariodragut/whatsapp-chat/internal/domain"
@@ -100,8 +103,38 @@ func New(d Deps) http.Handler {
 	if d.Stock != nil {
 		root.Handle("/dummy/stock/", http.StripPrefix("/dummy/stock", d.Stock.Handler()))
 	}
-	root.Handle("/", s.auth(prot))
+	root.Handle("/", s.auth(sameOrigin(prot)))
 	return root
+}
+
+// sameOrigin blocks cross-site writes. Browsers replay cached Basic
+// credentials on cross-site form POSTs, so every state-changing request must
+// be JSON (which a plain HTML form cannot send without a CORS preflight) and
+// must not come from another origin.
+func sameOrigin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			next.ServeHTTP(w, r)
+			return
+		}
+		mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || mt != "application/json" {
+			http.Error(w, "forbidden: Content-Type must be application/json", http.StatusForbidden)
+			return
+		}
+		if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+			http.Error(w, "forbidden: cross-site request", http.StatusForbidden)
+			return
+		}
+		if o := r.Header.Get("Origin"); o != "" {
+			u, err := url.Parse(o)
+			if err != nil || u.Host == "" || !strings.EqualFold(u.Host, r.Host) {
+				http.Error(w, "forbidden: origin mismatch", http.StatusForbidden)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 type server struct {
@@ -311,7 +344,9 @@ func (s *server) age(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, "set last inbound", err)
 		return
 	}
-	_ = s.d.Store.LogEvent(r.Context(), "age", fmt.Sprintf("%s last inbound backdated %gh", phone, req.Hours))
+	if err := s.d.Store.LogEvent(r.Context(), "age", fmt.Sprintf("%s last inbound backdated %gh", phone, req.Hours)); err != nil {
+		slog.Warn("web: log age event", "phone", phone, "err", err)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"phone": phone, "lastInbound": at.UTC()})
 }
