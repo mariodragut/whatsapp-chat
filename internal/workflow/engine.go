@@ -135,6 +135,17 @@ func willArrive(n int) string {
 	return "vor"
 }
 
+// days renders a duration in days: "1 zi", "2 zile", "20 de zile".
+func days(n int) string {
+	switch r := n % 100; {
+	case n == 1:
+		return "1 zi"
+	case n >= 20 && (r == 0 || r >= 20):
+		return fmt.Sprintf("%d de zile", n)
+	}
+	return fmt.Sprintf("%d zile", n)
+}
+
 // onStock is the accountant's "(15 sunt pe stoc)" / "(1 este pe stoc)" / "(nimic pe stoc)".
 func onStock(n int) string {
 	switch n {
@@ -324,12 +335,12 @@ func (e *Engine) handleButton(ctx context.Context, u domain.User, buttonID strin
 		if r.ToBuy > 0 && e.cfg.EtaPurchaseDays > eta {
 			eta = e.cfg.EtaPurchaseDays
 		}
-		toRequester = fmt.Sprintf("✅ Achiziția a fost aprobată. %s %s ajunge pe șantierul %s în aproximativ %d zile.",
-			theQty(r.Qty, item), willArrive(r.Qty), r.Site, eta)
+		toRequester = fmt.Sprintf("✅ Achiziția a fost aprobată. %s %s ajunge pe șantierul %s în aproximativ %s.",
+			theQty(r.Qty, item), willArrive(r.Qty), r.Site, days(eta))
 	} else {
 		toRequester = fmt.Sprintf("❌ Achiziția pentru %s a fost respinsă de contabilitate.", qtyItem(r.ToBuy, item))
 		if r.InStock > 0 {
-			toRequester += fmt.Sprintf(" %s %s ajunge în aproximativ %d zile.", theInStock(r.InStock, item), willArrive(r.InStock), e.cfg.EtaStockDays)
+			toRequester += fmt.Sprintf(" %s %s ajunge în aproximativ %s.", theInStock(r.InStock, item), willArrive(r.InStock), days(e.cfg.EtaStockDays))
 		}
 	}
 
@@ -380,6 +391,13 @@ func (e *Engine) saveState(ctx context.Context, phone string, st assistant.State
 }
 
 func (e *Engine) handleText(ctx context.Context, u domain.User, text string) {
+	// A button payload typed as text ("approve:1") is a forged approval:
+	// refuse it the same way as a tapped button, never hand it to the assistant.
+	if _, _, ok := parseButton(strings.TrimSpace(text)); ok {
+		e.logEvent(ctx, "forbidden_approval", fmt.Sprintf("%s (%s) typed %q", u.Phone, u.Role, text))
+		e.reply(ctx, u, msgForbidden)
+		return
+	}
 	res, err := e.as.Handle(ctx, assistant.Turn{User: u, Text: text, State: e.loadState(ctx, u.Phone)})
 	if err != nil {
 		log.Printf("workflow: assistant for %s: %v", u.Phone, err)
@@ -485,14 +503,14 @@ func (e *Engine) request(ctx context.Context, u domain.User, res assistant.Resul
 		if r.Qty == 1 {
 			verb = "Va"
 		}
-		e.reply(ctx, u, fmt.Sprintf("✅ Avem pe stoc %s. %s ajunge pe șantierul %s în aproximativ %d zile. (cererea #%d)",
-			allQty(r.Qty, item), verb, r.Site, e.cfg.EtaStockDays, r.ID))
+		e.reply(ctx, u, fmt.Sprintf("✅ Avem pe stoc %s. %s ajunge pe șantierul %s în aproximativ %s. (cererea #%d)",
+			allQty(r.Qty, item), verb, r.Site, days(e.cfg.EtaStockDays), r.ID))
 		return
 	}
 
 	if r.InStock > 0 {
-		e.reply(ctx, u, fmt.Sprintf("Avem pe stoc %s. Pentru restul de %d așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #%d)",
-			qtyItem(r.InStock, item), r.ToBuy, r.ID))
+		e.reply(ctx, u, fmt.Sprintf("Avem pe stoc %s. Pentru încă %s așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #%d)",
+			qtyItem(r.InStock, item), qtyItem(r.ToBuy, item), r.ID))
 	} else {
 		e.reply(ctx, u, fmt.Sprintf("Nu avem %s pe stoc. Pentru %s așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #%d)",
 			item.Display, allQty(r.Qty, item), r.ID))

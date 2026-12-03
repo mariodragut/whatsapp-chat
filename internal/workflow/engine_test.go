@@ -315,11 +315,11 @@ func TestMasculineAndSingularMessages(t *testing.T) {
 	e.text(smPhone, "vreau 40 de saci de ciment pe șantierul Pipera") // #6: fully in stock
 
 	eqStrings(t, "requester", e.rec.texts(smPhone), []string{
-		"Avem pe stoc 15 saci de ciment. Pentru restul de 25 așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #1)",
+		"Avem pe stoc 15 saci de ciment. Pentru încă 25 de saci de ciment așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #1)",
 		"❌ Achiziția pentru 25 de saci de ciment a fost respinsă de contabilitate. Cei 15 de pe stoc vor ajunge în aproximativ 2 zile.",
 		"Nu avem saci de ciment pe stoc. Pentru toți cei 40 de saci de ciment așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #2)",
 		"✅ Achiziția a fost aprobată. Cei 40 de saci de ciment vor ajunge pe șantierul Pipera în aproximativ 5 zile.",
-		"Avem pe stoc 1 cască. Pentru restul de 1 așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #3)",
+		"Avem pe stoc 1 cască. Pentru încă 1 cască așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #3)",
 		"❌ Achiziția pentru 1 cască a fost respinsă de contabilitate. Cea de pe stoc va ajunge în aproximativ 2 zile.",
 		"Nu avem căști pe stoc. Pentru 1 cască așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #4)",
 		"✅ Achiziția a fost aprobată. 1 cască va ajunge pe șantierul Pipera în aproximativ 5 zile.",
@@ -353,7 +353,7 @@ func TestPartialStock(t *testing.T) {
 		t.Fatalf("reserves = %+v", e.stock.reserves)
 	}
 	eqStrings(t, "requester", e.rec.texts(smPhone), []string{
-		"Avem pe stoc 15 căști. Pentru restul de 15 așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #1)",
+		"Avem pe stoc 15 căști. Pentru încă 15 căști așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #1)",
 	})
 	for _, p := range []string{acc1Phone, acc2Phone} {
 		ms := e.rec.to(p)
@@ -505,6 +505,60 @@ func TestSiteManagerCannotApprove(t *testing.T) { // RF 3
 	if e.events("forbidden_approval") != 1 {
 		t.Fatal("forbidden_approval event not logged")
 	}
+}
+
+func TestSiteManagerTypedApprovalIsForbidden(t *testing.T) {
+	e := newEnv(t, nil)
+	e.warm()
+	e.text(smPhone, ask30)
+	e.text(smPhone, "approve:1")
+	e.text(smPhone, " reject:1 ")
+
+	if r := e.request(1); r.State != domain.StateAwaiting {
+		t.Fatalf("state = %s, want awaiting", r.State)
+	}
+	sm := e.rec.texts(smPhone)
+	eqStrings(t, "requester last", sm[len(sm)-2:], []string{
+		"Doar contabilitatea poate aproba achiziții.",
+		"Doar contabilitatea poate aproba achiziții.",
+	})
+	if n := e.events("forbidden_approval"); n != 2 {
+		t.Fatalf("forbidden_approval events = %d, want 2", n)
+	}
+
+	// The forged text never reaches the assistant: an erroring assistant
+	// would otherwise produce the generic error reply.
+	e2 := newEnv(t, errAssistant{})
+	e2.text(smPhone, "approve:7")
+	eqStrings(t, "requester", e2.rec.texts(smPhone), []string{"Doar contabilitatea poate aproba achiziții."})
+	if e2.events("assistant_error") != 0 || e2.events("forbidden_approval") != 1 {
+		t.Fatal("forged approval was passed to the assistant")
+	}
+}
+
+func TestDays(t *testing.T) {
+	for n, want := range map[int]string{1: "1 zi", 2: "2 zile", 5: "5 zile", 19: "19 zile", 20: "20 de zile", 101: "101 zile"} {
+		if got := days(n); got != want {
+			t.Errorf("days(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
+func TestOneDayETA(t *testing.T) {
+	e := newEnv(t, nil)
+	e.eng.cfg = Config{EtaStockDays: 1, EtaPurchaseDays: 1}
+	e.warm()
+	e.stock.levels["casti"] = 50
+	e.text(smPhone, ask30) // #1 fully in stock
+	e.stock.levels["casti"] = 0
+	e.text(smPhone, ask30) // #2 nothing in stock
+	e.button(acc1Phone, "approve:2")
+
+	sm := e.rec.texts(smPhone)
+	eqStrings(t, "requester", []string{sm[0], sm[len(sm)-1]}, []string{
+		"✅ Avem pe stoc toate cele 30 de căști. Vor ajunge pe șantierul Pipera în aproximativ 1 zi. (cererea #1)",
+		"✅ Achiziția a fost aprobată. Cele 30 de căști vor ajunge pe șantierul Pipera în aproximativ 1 zi.",
+	})
 }
 
 func TestSecondApprovalIsIdempotent(t *testing.T) { // RF 2

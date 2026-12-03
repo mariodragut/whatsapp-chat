@@ -122,7 +122,7 @@ func assertHistory(t *testing.T, got []sim.Entry, want []wantMsg) {
 var approvalButtons = []domain.Button{{ID: "approve:1", Title: "Aprob"}, {ID: "reject:1", Title: "Resping"}}
 
 const (
-	e2eReply    = "Avem pe stoc 15 căști. Pentru restul de 15 așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #1)"
+	e2eReply    = "Avem pe stoc 15 căști. Pentru încă 15 căști așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #1)"
 	e2eApproval = "🛒 Cerere #1 de la Ion Popescu (șantier Pipera): trebuie cumpărate 15 căști (15 sunt pe stoc). Sunteți de acord?"
 	e2eETA      = "✅ Achiziția a fost aprobată. Cele 30 de căști vor ajunge pe șantierul Pipera în aproximativ 5 zile."
 	e2eNotice   = "Cererea #1 a fost aprobată de Maria Ionescu."

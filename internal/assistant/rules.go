@@ -278,18 +278,33 @@ func (r *Rules) Handle(_ context.Context, t Turn) (Result, error) {
 	case st.Qty <= 0:
 		// Site fallback is not persisted; only what the user said is carried.
 		st.Site = site0(t.State, site)
-		what := "bucăți"
-		if st.Item != "" {
-			what = DisplayName(r.catalog, st.Item)
-		}
-		return Result{Kind: KindReply, State: st, Reply: "Câte " + what + " aveți nevoie? Scrieți câte bucăți vă trebuie, de exemplu 20."}, nil
+		return Result{Kind: KindReply, State: st, Reply: r.qtyQuestion(st.Item) + " Scrieți câte bucăți vă trebuie, de exemplu 20."}, nil
 	case st.Item == "":
 		st.Site = site0(t.State, site)
 		return Result{Kind: KindReply, State: st,
-			Reply: "Ce material aveți nevoie? Avem:\n" + r.catalogList()}, nil
+			Reply: "De ce material aveți nevoie? Avem:\n" + r.catalogList()}, nil
 	default:
 		return Result{Kind: KindReply, State: st, Reply: "Pentru ce șantier?"}, nil
 	}
+}
+
+// qtyQuestion asks for the quantity with the right agreement:
+// "De câte căști aveți nevoie?" / "De câți saci de ciment aveți nevoie?".
+// With no item yet it asks for pieces ("bucăți", feminine).
+func (r *Rules) qtyQuestion(key string) string {
+	what, masculine := "bucăți", false
+	if key != "" {
+		what = DisplayName(r.catalog, key)
+		for _, c := range r.catalog {
+			if c.Key == key {
+				masculine = c.Masculine
+			}
+		}
+	}
+	if masculine {
+		return "De câți " + what + " aveți nevoie?"
+	}
+	return "De câte " + what + " aveți nevoie?"
 }
 
 // site0 returns the site explicitly known from the user (previous state or
