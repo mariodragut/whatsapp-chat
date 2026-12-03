@@ -177,7 +177,36 @@ func (s *Store) ListRequests(ctx context.Context, requester string) ([]domain.Re
 	return out, rows.Err()
 }
 
+// SetLastInbound records an inbound message time. It never moves the time
+// backwards, so a late or replayed webhook cannot shrink an open window.
+// RFC3339Nano trims trailing zeros, so the stored TEXT is not safely ordered
+// lexically; the comparison happens in Go inside a transaction.
 func (s *Store) SetLastInbound(ctx context.Context, phone string, at time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var cur string
+	err = tx.QueryRowContext(ctx, `SELECT at FROM last_inbound WHERE phone=?`, phone).Scan(&cur)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return err
+	case !at.UTC().After(parseTS(cur)):
+		return tx.Commit() // not newer: keep the stored time
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO last_inbound(phone,at) VALUES(?,?) ON CONFLICT(phone) DO UPDATE SET at=excluded.at`,
+		phone, ts(at)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ForceLastInbound sets the last inbound time unconditionally, even to an
+// older time. The dashboard's "age" action uses it to close a window on purpose.
+func (s *Store) ForceLastInbound(ctx context.Context, phone string, at time.Time) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO last_inbound(phone,at) VALUES(?,?) ON CONFLICT(phone) DO UPDATE SET at=excluded.at`,
 		phone, ts(at))

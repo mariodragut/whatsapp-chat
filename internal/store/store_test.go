@@ -107,6 +107,46 @@ func TestLastInbound(t *testing.T) {
 	}
 }
 
+func TestLastInboundNeverMovesBackwards(t *testing.T) {
+	s, ctx := newStore(t), context.Background()
+	// Whole second vs. fractional second: "05Z" sorts after "05.5Z" as TEXT,
+	// so a lexical MAX would get this wrong.
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	later := at.Add(500 * time.Millisecond)
+	for _, c := range []struct {
+		set  time.Time
+		want time.Time
+	}{
+		{later, later},
+		{at, later},                    // older: ignored
+		{later.Add(-time.Hour), later}, // much older: ignored
+		{later, later},                 // equal: no change
+		{later.Add(time.Second), later.Add(time.Second)},
+	} {
+		if err := s.SetLastInbound(ctx, "+1", c.set); err != nil {
+			t.Fatal(err)
+		}
+		if got, _, _ := s.LastInbound(ctx, "+1"); !got.Equal(c.want) {
+			t.Fatalf("after set %v: got %v want %v", c.set, got, c.want)
+		}
+	}
+	// ForceLastInbound may move it back (the dashboard's "age" action).
+	old := at.Add(-48 * time.Hour)
+	if err := s.ForceLastInbound(ctx, "+1", old); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := s.LastInbound(ctx, "+1"); !got.Equal(old) {
+		t.Fatalf("force: got %v want %v", got, old)
+	}
+	// A fresh number works with both.
+	if err := s.ForceLastInbound(ctx, "+2", at); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, _ := s.LastInbound(ctx, "+2"); !ok || !got.Equal(at) {
+		t.Fatalf("+2: got %v %v", got, ok)
+	}
+}
+
 func TestMarkProcessed(t *testing.T) {
 	s, ctx := newStore(t), context.Background()
 	a, _ := s.MarkProcessed(ctx, "m1")
