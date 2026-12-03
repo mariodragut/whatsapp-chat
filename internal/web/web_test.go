@@ -385,6 +385,67 @@ func TestSimRoutes(t *testing.T) {
 	}
 }
 
+func TestSimRefusesRealWhatsAppUsers(t *testing.T) {
+	e := newEnv(t, true) // SimAllUsers false: +40700000002 is a real WhatsApp user
+	for _, from := range []string{"+40700000002", "0040 700 000 002"} {
+		w := do(e.h, "POST", "/sim/api/send", `{"from":"`+from+`","text":"salut"}`, true)
+		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "cannot be simulated") {
+			t.Fatalf("%s: got %d %s, want 403", from, w.Code, w.Body.String())
+		}
+	}
+	if len(e.engine.got) != 0 {
+		t.Fatalf("engine reached: %+v", e.engine.got)
+	}
+	if w := do(e.h, "GET", "/sim/api/history", "", true); strings.Contains(w.Body.String(), "40700000002") {
+		t.Fatalf("refused message recorded in history: %s", w.Body.String())
+	}
+	// Sim users and unknown numbers are still allowed.
+	for _, from := range []string{"+40700000001", "+40799999999"} {
+		if w := do(e.h, "POST", "/sim/api/send", `{"from":"`+from+`","text":"salut"}`, true); w.Code != http.StatusNoContent {
+			t.Fatalf("%s: got %d %s, want 204", from, w.Code, w.Body.String())
+		}
+	}
+	if len(e.engine.got) != 2 {
+		t.Fatalf("engine got %d messages, want 2", len(e.engine.got))
+	}
+
+	// With SimAllUsers (MODE=sim) the whatsapp-channel user is simulated.
+	h := web.New(web.Deps{Store: e.st, Hub: sim.NewHub(), Engine: e.engine, Dir: mustDir(t),
+		BasicUser: "admin", BasicPass: "secret", SimAllUsers: true})
+	if w := do(h, "POST", "/sim/api/send", `{"from":"+40700000002","text":"salut"}`, true); w.Code != http.StatusNoContent {
+		t.Fatalf("SimAllUsers: got %d %s, want 204", w.Code, w.Body.String())
+	}
+}
+
+func mustDir(t *testing.T) *users.Directory {
+	t.Helper()
+	up := filepath.Join(t.TempDir(), "users.yaml")
+	if err := os.WriteFile(up, []byte(usersYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := users.Load(up, domain.ChannelSim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestPagesDenyFraming(t *testing.T) {
+	e := newEnv(t, true)
+	for _, p := range []string{"/", "/sim"} {
+		w := do(e.h, "GET", p, "", true)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d", p, w.Code)
+		}
+		if got := w.Header().Get("X-Frame-Options"); got != "DENY" {
+			t.Errorf("%s X-Frame-Options = %q", p, got)
+		}
+		if got := w.Header().Get("Content-Security-Policy"); got != "frame-ancestors 'none'" {
+			t.Errorf("%s CSP = %q", p, got)
+		}
+	}
+}
+
 func TestSimDisabled(t *testing.T) {
 	e := newEnv(t, false)
 	for _, p := range []string{"/sim", "/sim/api/history"} {

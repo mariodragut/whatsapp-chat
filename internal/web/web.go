@@ -2,11 +2,13 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"mime"
@@ -83,9 +85,14 @@ func New(d Deps) http.Handler {
 		}
 		hub := http.StripPrefix("/sim/api", d.Hub.Handler(in))
 		prot.Handle("/sim/api/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/sim/api/events" {
+			switch {
+			case r.URL.Path == "/sim/api/events":
 				// The SSE stream outlives the server-wide WriteTimeout.
 				_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+			case r.URL.Path == "/sim/api/send" && r.Method == http.MethodPost && !d.SimAllUsers:
+				if !s.simulable(w, r) {
+					return
+				}
 			}
 			hub.ServeHTTP(w, r)
 		}))
@@ -142,6 +149,37 @@ type server struct {
 	static fs.FS
 }
 
+// maxSimBody caps a simulator /send body (the hub applies the same limit).
+const maxSimBody = 64 << 10
+
+// simulable reports whether a simulator /send may proceed. Outside MODE=sim a
+// directory user on the whatsapp channel is a real phone: typing as them in
+// the simulator would forge their messages (e.g. an accountant's approval),
+// so it is refused with 403. Unknown numbers stay allowed (the engine answers
+// them as unauthorized). The body is buffered and restored for the hub.
+func (s *server) simulable(w http.ResponseWriter, r *http.Request) bool {
+	if s.d.Dir == nil {
+		return true
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxSimBody))
+	if err != nil {
+		http.Error(w, "body too large", http.StatusRequestEntityTooLarge)
+		return false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	var req struct {
+		From string `json:"from"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		return true // the hub answers bad JSON with 400
+	}
+	if u, ok := s.d.Dir.Get(users.Normalize(req.From)); ok && u.Channel != domain.ChannelSim {
+		http.Error(w, "this number is a real WhatsApp user; it cannot be simulated", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
 func (s *server) auth(next http.Handler) http.Handler {
 	wantU, wantP := []byte(s.d.BasicUser), []byte(s.d.BasicPass)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -167,6 +205,9 @@ func (s *server) page(name string) http.HandlerFunc {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
+		// No framing: the pages carry approve/age buttons (clickjacking).
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 		_, _ = w.Write(b)
 	}
 }
@@ -340,7 +381,7 @@ func (s *server) age(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	at := s.d.Now().Add(-time.Duration(req.Hours * float64(time.Hour)))
-	if err := s.d.Store.SetLastInbound(r.Context(), phone, at); err != nil {
+	if err := s.d.Store.ForceLastInbound(r.Context(), phone, at); err != nil {
 		s.fail(w, "set last inbound", err)
 		return
 	}
