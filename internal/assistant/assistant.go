@@ -47,20 +47,24 @@ type Assistant interface {
 }
 
 // CatalogItem is a requestable item. Synonyms are matched on folded text.
+// Display is the plural used with counts ("30 de căști"), Singular the form
+// used for one ("1 cască"); Masculine drives agreement ("cei"/"cele").
 type CatalogItem struct {
 	Key, Display string
 	Synonyms     []string
+	Masculine    bool
+	Singular     string
 }
 
 // DefaultCatalog returns the demo catalog.
 func DefaultCatalog() []CatalogItem {
 	return []CatalogItem{
-		{"casti", "căști", []string{"casti", "casca"}},
-		{"manusi", "mănuși", []string{"manusi", "manusa"}},
-		{"veste", "veste reflectorizante", []string{"veste", "vesta"}},
-		{"ciment", "saci ciment", []string{"ciment"}},
-		{"bocanci", "bocanci", []string{"bocanci", "bocanc"}},
-		{"ochelari", "ochelari de protecție", []string{"ochelari"}},
+		{Key: "casti", Display: "căști", Singular: "cască", Synonyms: []string{"casti", "casca"}},
+		{Key: "manusi", Display: "perechi de mănuși", Singular: "pereche de mănuși", Synonyms: []string{"manusi", "manusa"}},
+		{Key: "veste", Display: "veste reflectorizante", Singular: "vestă reflectorizantă", Synonyms: []string{"veste", "vesta"}},
+		{Key: "ciment", Display: "saci de ciment", Singular: "sac de ciment", Masculine: true, Synonyms: []string{"ciment"}},
+		{Key: "bocanci", Display: "perechi de bocanci", Singular: "pereche de bocanci", Synonyms: []string{"bocanci", "bocanc"}},
+		{Key: "ochelari", Display: "perechi de ochelari de protecție", Singular: "pereche de ochelari de protecție", Synonyms: []string{"ochelari"}},
 	}
 }
 

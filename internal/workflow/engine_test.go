@@ -209,16 +209,135 @@ func eqStrings(t *testing.T, what string, got, want []string) {
 
 const ask30 = "vreau 30 de căști pe șantierul Pipera"
 
+func catalogItem(t *testing.T, key string) assistant.CatalogItem {
+	t.Helper()
+	for _, c := range assistant.DefaultCatalog() {
+		if c.Key == key {
+			return c
+		}
+	}
+	t.Fatalf("no catalog item %q", key)
+	return assistant.CatalogItem{}
+}
+
 func TestQtyItem(t *testing.T) {
+	casti := catalogItem(t, "casti")
 	cases := map[int]string{
-		1: "1 căști", 15: "15 căști", 19: "19 căști", 20: "20 de căști", 30: "30 de căști",
+		1: "1 cască", 2: "2 căști", 15: "15 căști", 19: "19 căști", 20: "20 de căști", 30: "30 de căști",
 		100: "100 de căști", 101: "101 căști", 119: "119 căști", 120: "120 de căști", 200: "200 de căști",
 	}
 	for n, want := range cases {
-		if got := qtyItem(n, "căști"); got != want {
+		if got := qtyItem(n, casti); got != want {
 			t.Errorf("qtyItem(%d) = %q, want %q", n, got, want)
 		}
 	}
+	if got := qtyItem(1, catalogItem(t, "manusi")); got != "1 pereche de mănuși" {
+		t.Errorf("manusi 1 = %q", got)
+	}
+	if got := qtyItem(40, catalogItem(t, "ciment")); got != "40 de saci de ciment" {
+		t.Errorf("ciment 40 = %q", got)
+	}
+}
+
+func TestAgreement(t *testing.T) {
+	f, m := catalogItem(t, "casti"), catalogItem(t, "ciment")
+	cases := []struct{ got, want string }{
+		{theQty(30, f), "Cele 30 de căști"},
+		{theQty(30, m), "Cei 30 de saci de ciment"},
+		{theQty(1, f), "1 cască"},
+		{allQty(30, f), "toate cele 30 de căști"},
+		{allQty(3, m), "toți cei 3 saci de ciment"},
+		{allQty(1, m), "1 sac de ciment"},
+		{theInStock(15, f), "Cele 15 de pe stoc"},
+		{theInStock(15, m), "Cei 15 de pe stoc"},
+		{theInStock(1, f), "Cea de pe stoc"},
+		{theInStock(1, m), "Cel de pe stoc"},
+		{bought(15, f), "cumpărate"},
+		{bought(15, m), "cumpărați"},
+		{bought(1, f), "cumpărată"},
+		{bought(1, m), "cumpărat"},
+		{willArrive(1), "va"},
+		{willArrive(2), "vor"},
+		{onStock(0), "(nimic pe stoc)"},
+		{onStock(1), "(1 este pe stoc)"},
+		{onStock(15), "(15 sunt pe stoc)"},
+	}
+	for i, c := range cases {
+		if c.got != c.want {
+			t.Errorf("case %d: got %q, want %q", i, c.got, c.want)
+		}
+	}
+}
+
+func TestParseButton(t *testing.T) {
+	cases := []struct {
+		in    string
+		state domain.RequestState
+		id    int64
+		ok    bool
+	}{
+		{"approve:1", domain.StateApproved, 1, true},
+		{"reject:42", domain.StateRejected, 42, true},
+		{"approve:abc", "", 0, false},
+		{"approve:", "", 0, false},
+		{"approve:1:2", "", 0, false},
+		{"approve:0", "", 0, false},
+		{"reject:-1", "", 0, false},
+		{"approve", "", 0, false},
+		{"delete:1", "", 0, false},
+		{"", "", 0, false},
+	}
+	for _, c := range cases {
+		s, id, ok := parseButton(c.in)
+		if s != c.state || id != c.id || ok != c.ok {
+			t.Errorf("parseButton(%q) = %q, %d, %v; want %q, %d, %v", c.in, s, id, ok, c.state, c.id, c.ok)
+		}
+	}
+}
+
+func TestMasculineAndSingularMessages(t *testing.T) {
+	e := newEnv(t, nil)
+	e.warm()
+	e.stock.levels["ciment"] = 15
+	e.text(smPhone, "vreau 40 de saci de ciment pe șantierul Pipera") // #1 partial, masculine
+	e.button(acc1Phone, "reject:1")
+	e.stock.levels["ciment"] = 0
+	e.text(smPhone, "vreau 40 de saci de ciment pe șantierul Pipera") // #2 zero stock
+	e.button(acc1Phone, "approve:2")
+	e.stock.levels["casti"] = 1
+	e.text(smPhone, "vreau 2 căști pe șantierul Pipera") // #3: 1 on stock, 1 to buy
+	e.button(acc1Phone, "reject:3")
+	e.text(smPhone, "vreau o cască pe șantierul Pipera") // #4: nothing left, 1 to buy
+	e.button(acc1Phone, "approve:4")
+	e.stock.levels["casti"] = 5
+	e.text(smPhone, "vreau o cască pe șantierul Pipera") // #5: fully in stock
+	e.stock.levels["ciment"] = 50
+	e.text(smPhone, "vreau 40 de saci de ciment pe șantierul Pipera") // #6: fully in stock
+
+	eqStrings(t, "requester", e.rec.texts(smPhone), []string{
+		"Avem pe stoc 15 saci de ciment. Pentru restul de 25 așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #1)",
+		"❌ Achiziția pentru 25 de saci de ciment a fost respinsă de contabilitate. Cei 15 de pe stoc vor ajunge în aproximativ 2 zile.",
+		"Nu avem saci de ciment pe stoc. Pentru toți cei 40 de saci de ciment așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #2)",
+		"✅ Achiziția a fost aprobată. Cei 40 de saci de ciment vor ajunge pe șantierul Pipera în aproximativ 5 zile.",
+		"Avem pe stoc 1 cască. Pentru restul de 1 așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #3)",
+		"❌ Achiziția pentru 1 cască a fost respinsă de contabilitate. Cea de pe stoc va ajunge în aproximativ 2 zile.",
+		"Nu avem căști pe stoc. Pentru 1 cască așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #4)",
+		"✅ Achiziția a fost aprobată. 1 cască va ajunge pe șantierul Pipera în aproximativ 5 zile.",
+		"✅ Avem pe stoc 1 cască. Va ajunge pe șantierul Pipera în aproximativ 2 zile. (cererea #5)",
+		"✅ Avem pe stoc toți cei 40 de saci de ciment. Vor ajunge pe șantierul Pipera în aproximativ 2 zile. (cererea #6)",
+	})
+	var buttons []string
+	for _, m := range e.rec.to(acc2Phone) {
+		if m.Kind == domain.OutButtons {
+			buttons = append(buttons, m.Text)
+		}
+	}
+	eqStrings(t, "acc2 approvals", buttons, []string{
+		"🛒 Cerere #1 de la Ion Popescu (șantier Pipera): trebuie cumpărați 25 de saci de ciment (15 sunt pe stoc). Sunteți de acord?",
+		"🛒 Cerere #2 de la Ion Popescu (șantier Pipera): trebuie cumpărați 40 de saci de ciment (nimic pe stoc). Sunteți de acord?",
+		"🛒 Cerere #3 de la Ion Popescu (șantier Pipera): trebuie cumpărată 1 cască (1 este pe stoc). Sunteți de acord?",
+		"🛒 Cerere #4 de la Ion Popescu (șantier Pipera): trebuie cumpărată 1 cască (nimic pe stoc). Sunteți de acord?",
+	})
 }
 
 func TestPartialStock(t *testing.T) {
@@ -290,7 +409,7 @@ func TestZeroStock(t *testing.T) {
 		t.Fatalf("reserves = %+v", e.stock.reserves)
 	}
 	eqStrings(t, "requester", e.rec.texts(smPhone), []string{
-		"Nu avem pe stoc căști. Pentru toate cele 30 de căști așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #1)",
+		"Nu avem căști pe stoc. Pentru toate cele 30 de căști așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #1)",
 	})
 	eqStrings(t, "acc1", e.rec.texts(acc1Phone), []string{
 		"🛒 Cerere #1 de la Ion Popescu (șantier Pipera): trebuie cumpărate 30 de căști (nimic pe stoc). Sunteți de acord?",
@@ -314,7 +433,7 @@ func TestApprove(t *testing.T) {
 	a2 := e.rec.texts(acc2Phone)
 	eqStrings(t, "acc2 last", a2[len(a2)-1:], []string{"Cererea #1 a fost aprobată de Maria Ionescu."})
 	a1 := e.rec.texts(acc1Phone)
-	eqStrings(t, "acc1 last", a1[len(a1)-1:], []string{"Ați aprobat cererea #1. Ion Popescu a fost anunțat."})
+	eqStrings(t, "acc1 last", a1[len(a1)-1:], []string{"Decizia a fost transmisă către Ion Popescu."})
 }
 
 func TestRejectPartial(t *testing.T) {
@@ -334,7 +453,7 @@ func TestRejectPartial(t *testing.T) {
 	a1 := e.rec.texts(acc1Phone)
 	eqStrings(t, "acc1 last", a1[len(a1)-1:], []string{"Cererea #1 a fost respinsă de Elena Dobre."})
 	a2 := e.rec.texts(acc2Phone)
-	eqStrings(t, "acc2 last", a2[len(a2)-1:], []string{"Ați respins cererea #1. Ion Popescu a fost anunțat."})
+	eqStrings(t, "acc2 last", a2[len(a2)-1:], []string{"Decizia a fost transmisă către Ion Popescu."})
 }
 
 func TestRejectZeroStock(t *testing.T) {
@@ -493,6 +612,8 @@ func TestApprovalAfterWindowClosedIsQueued(t *testing.T) { // RF 4
 	if !pinged {
 		t.Fatal("requester was not pinged")
 	}
+	a1 := e.rec.texts(acc1Phone)
+	eqStrings(t, "approver confirmation", a1[len(a1)-1:], []string{"Decizia va fi transmisă când Ion Popescu revine în conversație."})
 
 	e.now = e.now.Add(time.Minute)
 	e.text(smPhone, "mulțumesc")
@@ -560,7 +681,7 @@ func TestStockError(t *testing.T) {
 func TestAssistantError(t *testing.T) {
 	e := newEnv(t, errAssistant{})
 	e.text(smPhone, "orice")
-	eqStrings(t, "requester", e.rec.texts(smPhone), []string{"A apărut o eroare. Vă rog încercați din nou."})
+	eqStrings(t, "requester", e.rec.texts(smPhone), []string{"Vă rugăm să încercați din nou."})
 	if e.events("assistant_error") != 1 {
 		t.Fatal("assistant_error event not logged")
 	}

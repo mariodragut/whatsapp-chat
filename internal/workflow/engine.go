@@ -27,7 +27,7 @@ const (
 	msgUnauthorized   = "Numărul dvs. nu este autorizat să folosească acest asistent."
 	msgForbidden      = "Doar contabilitatea poate aproba achiziții."
 	msgStockDown      = "Nu pot verifica stocul acum, încercați din nou în câteva minute."
-	msgGenericError   = "A apărut o eroare. Vă rog încercați din nou."
+	msgGenericError   = "Vă rugăm să încercați din nou."
 	msgUnknownButton  = "Nu am înțeles acțiunea."
 	msgNoRequests     = "Nu aveți încă nicio cerere."
 	accountantHelp    = "Bună! Cererile de achiziție vă sunt trimise automat aici. Le aprobați sau respingeți doar cu butoanele „Aprob” / „Resping” din mesajul cererii."
@@ -63,14 +63,90 @@ func New(st *store.Store, dir *users.Directory, as assistant.Assistant, sk stock
 	return &Engine{st: st, dir: dir, as: as, sk: sk, ob: ob, cfg: cfg, catalog: catalog, now: time.Now, rejected: map[string]bool{}}
 }
 
-// qtyItem renders "<n> <item>", adding the Romanian "de" for numbers that need it
-// ("15 căști", "30 de căști", "101 căști").
-func qtyItem(n int, item string) string {
-	if r := n % 100; r == 0 || r >= 20 {
-		return fmt.Sprintf("%d de %s", n, item)
+// ---- Romanian grammar -------------------------------------------------------
+
+// qtyItem renders "<n> <item>": the singular for one ("1 cască"), otherwise the
+// plural with the Romanian "de" where needed ("15 căști", "30 de căști", "101 căști").
+func qtyItem(n int, it assistant.CatalogItem) string {
+	if n == 1 {
+		return "1 " + it.Singular
 	}
-	return fmt.Sprintf("%d %s", n, item)
+	if r := n % 100; r == 0 || r >= 20 {
+		return fmt.Sprintf("%d de %s", n, it.Display)
+	}
+	return fmt.Sprintf("%d %s", n, it.Display)
 }
+
+// theQty is the sentence-initial "Cele 30 de căști" / "Cei 30 de saci de ciment",
+// or just "1 cască" for one.
+func theQty(n int, it assistant.CatalogItem) string {
+	switch {
+	case n == 1:
+		return qtyItem(n, it)
+	case it.Masculine:
+		return "Cei " + qtyItem(n, it)
+	}
+	return "Cele " + qtyItem(n, it)
+}
+
+// allQty is "toate cele 30 de căști" / "toți cei 30 de saci de ciment", or "1 cască".
+func allQty(n int, it assistant.CatalogItem) string {
+	switch {
+	case n == 1:
+		return qtyItem(n, it)
+	case it.Masculine:
+		return "toți cei " + qtyItem(n, it)
+	}
+	return "toate cele " + qtyItem(n, it)
+}
+
+// theInStock is the sentence-initial "Cele 15 de pe stoc" / "Cei 15 de pe stoc",
+// or "Cea de pe stoc" / "Cel de pe stoc" for one.
+func theInStock(n int, it assistant.CatalogItem) string {
+	switch {
+	case n == 1 && it.Masculine:
+		return "Cel de pe stoc"
+	case n == 1:
+		return "Cea de pe stoc"
+	case it.Masculine:
+		return fmt.Sprintf("Cei %d de pe stoc", n)
+	}
+	return fmt.Sprintf("Cele %d de pe stoc", n)
+}
+
+// bought is the participle agreeing with the count: cumpărate/cumpărați/cumpărată/cumpărat.
+func bought(n int, it assistant.CatalogItem) string {
+	switch {
+	case n == 1 && it.Masculine:
+		return "cumpărat"
+	case n == 1:
+		return "cumpărată"
+	case it.Masculine:
+		return "cumpărați"
+	}
+	return "cumpărate"
+}
+
+// willArrive is "vor"/"va" ajunge.
+func willArrive(n int) string {
+	if n == 1 {
+		return "va"
+	}
+	return "vor"
+}
+
+// onStock is the accountant's "(15 sunt pe stoc)" / "(1 este pe stoc)" / "(nimic pe stoc)".
+func onStock(n int) string {
+	switch n {
+	case 0:
+		return "(nimic pe stoc)"
+	case 1:
+		return "(1 este pe stoc)"
+	}
+	return fmt.Sprintf("(%d sunt pe stoc)", n)
+}
+
+// ---- helpers ----------------------------------------------------------------
 
 func (e *Engine) logEvent(ctx context.Context, kind, detail string) {
 	if err := e.st.LogEvent(ctx, kind, detail); err != nil {
@@ -78,12 +154,14 @@ func (e *Engine) logEvent(ctx context.Context, kind, detail string) {
 	}
 }
 
-func (e *Engine) send(ctx context.Context, to, text string, kind outbox.MsgKind, tplParams []string) {
+func (e *Engine) send(ctx context.Context, to, text string, kind outbox.MsgKind, tplParams []string) (outbox.Delivery, error) {
 	m := domain.Outbound{To: to, Kind: domain.OutText, Text: text}
-	if _, err := e.ob.Send(ctx, m, kind, tplParams, nil); err != nil {
+	d, err := e.ob.Send(ctx, m, kind, tplParams, nil)
+	if err != nil {
 		log.Printf("workflow: send to %s: %v", to, err)
 		e.logEvent(ctx, "send_error", fmt.Sprintf("%s: %v", to, err))
 	}
+	return d, err
 }
 
 func (e *Engine) reply(ctx context.Context, u domain.User, text string) {
@@ -91,11 +169,22 @@ func (e *Engine) reply(ctx context.Context, u domain.User, text string) {
 }
 
 // update sends a status update; its template (if configured) gets the text as {{1}}.
-func (e *Engine) update(ctx context.Context, to, text string) {
-	e.send(ctx, to, text, outbox.KindUpdate, []string{text})
+func (e *Engine) update(ctx context.Context, to, text string) (outbox.Delivery, error) {
+	return e.send(ctx, to, text, outbox.KindUpdate, []string{text})
 }
 
-func (e *Engine) item(key string) string { return assistant.DisplayName(e.catalog, key) }
+// item returns the catalog entry for key; an unknown key renders as itself.
+func (e *Engine) item(key string) assistant.CatalogItem {
+	for _, c := range e.catalog {
+		if c.Key == key {
+			if c.Singular == "" {
+				c.Singular = c.Display
+			}
+			return c
+		}
+	}
+	return assistant.CatalogItem{Key: key, Display: key, Singular: key}
+}
 
 func (e *Engine) nameOf(phone string) string {
 	if u, ok := e.dir.Get(phone); ok && u.Name != "" {
@@ -135,6 +224,7 @@ func (e *Engine) HandleInbound(ctx context.Context, in domain.Inbound) {
 	}
 	if err := e.ob.OnInbound(ctx, phone, at); err != nil {
 		log.Printf("workflow: on inbound %s: %v", phone, err)
+		e.logEvent(ctx, "error", fmt.Sprintf("on inbound %s: %v", phone, err))
 	}
 
 	switch in.Kind {
@@ -228,30 +318,37 @@ func (e *Engine) handleButton(ctx context.Context, u domain.User, buttonID strin
 	e.logEvent(ctx, string(to), fmt.Sprintf("#%d by %s", id, u.Phone))
 
 	item := e.item(r.Item)
-	var toRequester, confirm string
+	var toRequester string
 	if to == domain.StateApproved {
 		eta := e.cfg.EtaStockDays
 		if r.ToBuy > 0 && e.cfg.EtaPurchaseDays > eta {
 			eta = e.cfg.EtaPurchaseDays
 		}
-		toRequester = fmt.Sprintf("✅ Achiziția a fost aprobată. Cele %s vor ajunge pe șantierul %s în aproximativ %d zile.", qtyItem(r.Qty, item), r.Site, eta)
-		confirm = "Ați aprobat cererea #%d. %s a fost anunțat."
+		toRequester = fmt.Sprintf("✅ Achiziția a fost aprobată. %s %s ajunge pe șantierul %s în aproximativ %d zile.",
+			theQty(r.Qty, item), willArrive(r.Qty), r.Site, eta)
 	} else {
 		toRequester = fmt.Sprintf("❌ Achiziția pentru %s a fost respinsă de contabilitate.", qtyItem(r.ToBuy, item))
 		if r.InStock > 0 {
-			toRequester += fmt.Sprintf(" Cele %d de pe stoc vor ajunge în aproximativ %d zile.", r.InStock, e.cfg.EtaStockDays)
+			toRequester += fmt.Sprintf(" %s %s ajunge în aproximativ %d zile.", theInStock(r.InStock, item), willArrive(r.InStock), e.cfg.EtaStockDays)
 		}
-		confirm = "Ați respins cererea #%d. %s a fost anunțat."
 	}
 
-	e.update(ctx, r.Requester, toRequester)
+	d, err := e.update(ctx, r.Requester, toRequester)
 	notice := fmt.Sprintf("Cererea #%d a fost %s de %s.", id, decidedWord(to), u.Name)
 	for _, a := range e.dir.Accountants() {
 		if a.Phone != u.Phone {
 			e.update(ctx, a.Phone, notice)
 		}
 	}
-	e.reply(ctx, u, fmt.Sprintf(confirm, id, e.nameOf(r.Requester)))
+	name := e.nameOf(r.Requester)
+	confirm := fmt.Sprintf("Decizia a fost transmisă către %s.", name)
+	switch {
+	case err != nil:
+		confirm = fmt.Sprintf("Decizia a fost înregistrată, dar nu am putut-o transmite către %s.", name)
+	case d == outbox.Queued:
+		confirm = fmt.Sprintf("Decizia va fi transmisă când %s revine în conversație.", name)
+	}
+	e.reply(ctx, u, confirm)
 }
 
 // ---- site manager chat -----------------------------------------------------
@@ -375,6 +472,7 @@ func (e *Engine) request(ctx context.Context, u domain.User, res assistant.Resul
 			r.State, r.DecidedBy = domain.StateRejected, "system"
 			if uerr := e.st.UpdateRequest(ctx, r); uerr != nil {
 				log.Printf("workflow: mark #%d failed: %v", r.ID, uerr)
+				e.logEvent(ctx, "error", fmt.Sprintf("mark #%d failed: %v", r.ID, uerr))
 			}
 			e.stockFailed(ctx, u, fmt.Sprintf("reserve #%d", r.ID), err)
 			return
@@ -383,26 +481,28 @@ func (e *Engine) request(ctx context.Context, u domain.User, res assistant.Resul
 	e.logEvent(ctx, "request", fmt.Sprintf("#%d %s %d %s (stock %d, buy %d)", r.ID, r.Item, r.Qty, r.Site, r.InStock, r.ToBuy))
 
 	if r.ToBuy == 0 {
-		e.reply(ctx, u, fmt.Sprintf("✅ Avem pe stoc toate cele %s. Vor ajunge pe șantierul %s în aproximativ %d zile. (cererea #%d)",
-			qtyItem(r.Qty, item), r.Site, e.cfg.EtaStockDays, r.ID))
+		verb := "Vor"
+		if r.Qty == 1 {
+			verb = "Va"
+		}
+		e.reply(ctx, u, fmt.Sprintf("✅ Avem pe stoc %s. %s ajunge pe șantierul %s în aproximativ %d zile. (cererea #%d)",
+			allQty(r.Qty, item), verb, r.Site, e.cfg.EtaStockDays, r.ID))
 		return
 	}
 
-	stockNote := fmt.Sprintf("(%d sunt pe stoc)", r.InStock)
 	if r.InStock > 0 {
 		e.reply(ctx, u, fmt.Sprintf("Avem pe stoc %s. Pentru restul de %d așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #%d)",
 			qtyItem(r.InStock, item), r.ToBuy, r.ID))
 	} else {
-		stockNote = "(nimic pe stoc)"
-		e.reply(ctx, u, fmt.Sprintf("Nu avem pe stoc %s. Pentru toate cele %s așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #%d)",
-			item, qtyItem(r.Qty, item), r.ID))
+		e.reply(ctx, u, fmt.Sprintf("Nu avem %s pe stoc. Pentru %s așteptăm aprobarea de achiziție. Vă anunț imediat ce primim răspuns. (cererea #%d)",
+			item.Display, allQty(r.Qty, item), r.ID))
 	}
 
 	id := strconv.FormatInt(r.ID, 10)
 	approve, reject := "approve:"+id, "reject:"+id
-	text := fmt.Sprintf("🛒 Cerere #%d de la %s (șantier %s): trebuie cumpărate %s %s. Sunteți de acord?",
-		r.ID, u.Name, r.Site, qtyItem(r.ToBuy, item), stockNote)
-	params := []string{u.Name, strconv.Itoa(r.ToBuy), item, r.Site, id}
+	text := fmt.Sprintf("🛒 Cerere #%d de la %s (șantier %s): trebuie %s %s %s. Sunteți de acord?",
+		r.ID, u.Name, r.Site, bought(r.ToBuy, item), qtyItem(r.ToBuy, item), onStock(r.InStock))
+	params := []string{u.Name, strconv.Itoa(r.ToBuy), item.Display, r.Site, id}
 	for _, a := range e.dir.Accountants() {
 		m := domain.Outbound{To: a.Phone, Kind: domain.OutButtons, Text: text,
 			Buttons: []domain.Button{{ID: approve, Title: "Aprob"}, {ID: reject, Title: "Resping"}}}

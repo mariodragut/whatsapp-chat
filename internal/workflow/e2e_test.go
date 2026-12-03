@@ -126,7 +126,7 @@ const (
 	e2eApproval = "🛒 Cerere #1 de la Ion Popescu (șantier Pipera): trebuie cumpărate 15 căști (15 sunt pe stoc). Sunteți de acord?"
 	e2eETA      = "✅ Achiziția a fost aprobată. Cele 30 de căști vor ajunge pe șantierul Pipera în aproximativ 5 zile."
 	e2eNotice   = "Cererea #1 a fost aprobată de Maria Ionescu."
-	e2eConfirm  = "Ați aprobat cererea #1. Ion Popescu a fost anunțat."
+	e2eConfirm  = "Decizia a fost transmisă către Ion Popescu."
 	e2ePing     = "📋 [template hello_world] "
 )
 
