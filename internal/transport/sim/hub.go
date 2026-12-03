@@ -4,6 +4,7 @@ package sim
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -32,13 +33,16 @@ type Entry struct {
 type Hub struct {
 	mu      sync.Mutex
 	seq     int64
+	prefix  string
 	history []Entry
 	subs    map[chan Entry]struct{}
 }
 
 // NewHub returns an empty hub.
 func NewHub() *Hub {
-	return &Hub{subs: map[chan Entry]struct{}{}}
+	var b [6]byte
+	_, _ = rand.Read(b[:]) // per-process prefix keeps IDs unique across restarts
+	return &Hub{prefix: fmt.Sprintf("sim-%x", b), subs: map[chan Entry]struct{}{}}
 }
 
 func (h *Hub) record(e Entry) Entry {
@@ -49,7 +53,7 @@ func (h *Hub) record(e Entry) Entry {
 	e.At = time.Now()
 	if e.In != nil {
 		in := *e.In
-		in.ID = fmt.Sprintf("sim-%d", e.Seq)
+		in.ID = fmt.Sprintf("%s-%d", h.prefix, e.Seq)
 		e.In = &in
 	}
 	h.history = append(h.history, e)

@@ -29,7 +29,7 @@ func TestSendPostCallsHandler(t *testing.T) {
 	if resp.StatusCode != 204 {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
-	if got.Kind != domain.InText || got.Text != "hello" || got.From != "40722111222" || got.Channel != domain.ChannelSim || got.ID != "sim-1" {
+	if got.Kind != domain.InText || got.Text != "hello" || got.From != "40722111222" || got.Channel != domain.ChannelSim || got.ID != h.prefix+"-1" {
 		t.Fatalf("bad inbound %+v", got)
 	}
 	resp, err = http.Post(srv.URL+"/send", "application/json", strings.NewReader(`{"from":"40722111222","button_id":"approve:3"}`))
@@ -170,8 +170,25 @@ func TestConcurrentSendUniqueIDs(t *testing.T) {
 		t.Fatalf("got %d unique ids, want %d", len(ids), n)
 	}
 	for _, e := range h.snapshot() {
-		if e.Dir == "in" && e.In.ID != fmt.Sprintf("sim-%d", e.Seq) {
+		if e.Dir == "in" && e.In.ID != fmt.Sprintf("%s-%d", h.prefix, e.Seq) {
 			t.Fatalf("id %s does not match seq %d", e.In.ID, e.Seq)
 		}
+	}
+}
+
+func TestIDsDifferAcrossHubs(t *testing.T) {
+	a, b := NewHub(), NewHub()
+	if a.prefix == b.prefix || !strings.HasPrefix(a.prefix, "sim-") {
+		t.Fatalf("prefixes %q %q", a.prefix, b.prefix)
+	}
+	var ia, ib domain.Inbound
+	ha := a.Handler(func(_ context.Context, in domain.Inbound) { ia = in })
+	hb := b.Handler(func(_ context.Context, in domain.Inbound) { ib = in })
+	for _, h := range []http.Handler{ha, hb} {
+		req := httptest.NewRequest("POST", "/send", strings.NewReader(`{"from":"40722111222","text":"x"}`))
+		h.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	if ia.ID == "" || ia.ID == ib.ID {
+		t.Fatalf("ids %q %q", ia.ID, ib.ID)
 	}
 }
